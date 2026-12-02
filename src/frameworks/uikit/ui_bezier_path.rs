@@ -26,7 +26,10 @@ impl HostObject for UIBezierPathHostObject {}
 
 /// Flattened subpaths of a `UIBezierPath` (as returned by its `CGPath`).
 pub fn polygons(env: &Environment, path: id) -> Vec<Polygon> {
-    env.objc.borrow::<UIBezierPathHostObject>(path).subpaths.clone()
+    env.objc
+        .borrow::<UIBezierPathHostObject>(path)
+        .subpaths
+        .clone()
 }
 
 fn subpaths(env: &mut Environment, path: id) -> &mut Vec<Polygon> {

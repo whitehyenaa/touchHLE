@@ -33,12 +33,12 @@ mod properties;
 mod selectors;
 mod synchronization;
 
+pub use classes::class_getMethodImplementation;
 pub use classes::{objc_classes, Class, ClassExports, ClassTemplate};
 pub use messages::{
     autorelease, msg, msg_class, msg_send, msg_send_no_initialize, msg_send_no_type_checking,
     msg_send_super2, msg_super, objc_super, release, retain,
 };
-pub use classes::class_getMethodImplementation;
 pub use methods::{HostIMP, IMP};
 pub use objects::{
     dispose, id, impl_HostObject_with_superclass, nil, AnyHostObject, HostObject, TrivialHostObject,
@@ -49,11 +49,11 @@ pub use selectors::{selector, SEL};
 use arc::*;
 use blocks::{_Block_copy, _Block_object_assign, _Block_object_dispose, _Block_release};
 use classes::{
-    class_conformsToProtocol, class_getInstanceSize, class_getName, class_getProperty,
-    class_getSuperclass, class_replaceMethod, objc_getClass, objc_getMetaClass, objc_lookUpClass,
-    object_getClassName, sel_getName, ClassHostObject, FakeClass, NSStringFromProtocol,
-    UnimplementedClass, class_copyPropertyList, property_getName, property_getAttributes,
-    property_copyAttributeValue,
+    class_conformsToProtocol, class_copyPropertyList, class_getInstanceSize, class_getName,
+    class_getProperty, class_getSuperclass, class_replaceMethod, objc_getClass, objc_getMetaClass,
+    objc_lookUpClass, object_getClassName, property_copyAttributeValue, property_getAttributes,
+    property_getName, sel_getName, ClassHostObject, FakeClass, NSStringFromProtocol,
+    UnimplementedClass,
 };
 pub(crate) use messages::objc_msgSend;
 use messages::{objc_msgSendSuper2, objc_msgSend_stret, MsgSendSignature, MsgSendSuperSignature};

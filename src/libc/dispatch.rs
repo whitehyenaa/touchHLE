@@ -14,7 +14,7 @@ use crate::abi::{CallFromHost, GuestFunction};
 use crate::dyld::{export_c_func, ConstantExports, FunctionExports, HostConstant};
 use crate::frameworks::foundation::ns_run_loop::add_perform_request;
 use crate::mem::{ConstPtr, ConstVoidPtr, MutPtr, MutVoidPtr};
-use crate::objc::blocks::{invoke_void_block, _Block_copy};
+use crate::objc::blocks::{_Block_copy, invoke_void_block};
 use crate::objc::{id, msg_class, release};
 use crate::Environment;
 use std::time::Instant;
@@ -58,13 +58,21 @@ pub(crate) fn post_block_with_arg(env: &mut Environment, block: id, arg: u32, de
     release(env, call);
 }
 
-fn dispatch_get_global_queue(env: &mut Environment, _identifier: i32, _flags: u32) -> dispatch_queue_t {
+fn dispatch_get_global_queue(
+    env: &mut Environment,
+    _identifier: i32,
+    _flags: u32,
+) -> dispatch_queue_t {
     // ponytail: a fresh 8-byte handle per call; cache it if an app calls this
     // in a hot loop.
     new_queue(env, b"com.apple.root.default-priority")
 }
 
-fn dispatch_queue_create(env: &mut Environment, label: ConstPtr<u8>, _attr: MutVoidPtr) -> dispatch_queue_t {
+fn dispatch_queue_create(
+    env: &mut Environment,
+    label: ConstPtr<u8>,
+    _attr: MutVoidPtr,
+) -> dispatch_queue_t {
     let label = if label.is_null() {
         Vec::new()
     } else {
@@ -76,7 +84,10 @@ fn dispatch_queue_create(env: &mut Environment, label: ConstPtr<u8>, _attr: MutV
 fn dispatch_queue_get_label(env: &mut Environment, queue: dispatch_queue_t) -> ConstPtr<u8> {
     if queue.is_null() {
         // DISPATCH_CURRENT_QUEUE_LABEL: everything runs on the main queue.
-        return env.mem.alloc_and_write_cstr(b"com.apple.main-thread").cast_const();
+        return env
+            .mem
+            .alloc_and_write_cstr(b"com.apple.main-thread")
+            .cast_const();
     }
     env.mem.read(queue)
 }
@@ -92,13 +103,23 @@ fn dispatch_sync(env: &mut Environment, _queue: dispatch_queue_t, block: id) {
     invoke_void_block(env, block);
 }
 
-fn dispatch_async_f(env: &mut Environment, queue: dispatch_queue_t, context: MutVoidPtr, work: GuestFunction) {
+fn dispatch_async_f(
+    env: &mut Environment,
+    queue: dispatch_queue_t,
+    context: MutVoidPtr,
+    work: GuestFunction,
+) {
     // No block to post, so run it now. ponytail: ordering differs from async.
     let _ = queue;
     let () = work.call_from_host(env, (context,));
 }
 
-fn dispatch_sync_f(env: &mut Environment, _queue: dispatch_queue_t, context: MutVoidPtr, work: GuestFunction) {
+fn dispatch_sync_f(
+    env: &mut Environment,
+    _queue: dispatch_queue_t,
+    context: MutVoidPtr,
+    work: GuestFunction,
+) {
     let () = work.call_from_host(env, (context,));
 }
 
@@ -106,7 +127,11 @@ fn dispatch_time(env: &mut Environment, when: u64, delta: i64) -> u64 {
     if when == DISPATCH_TIME_FOREVER {
         return when;
     }
-    let base = if when == DISPATCH_TIME_NOW { now_ns(env) } else { when };
+    let base = if when == DISPATCH_TIME_NOW {
+        now_ns(env)
+    } else {
+        when
+    };
     base.saturating_add_signed(delta)
 }
 
@@ -123,7 +148,12 @@ fn dispatch_once(env: &mut Environment, predicate: MutPtr<i32>, block: id) {
     }
 }
 
-fn dispatch_once_f(env: &mut Environment, predicate: MutPtr<i32>, context: MutVoidPtr, work: GuestFunction) {
+fn dispatch_once_f(
+    env: &mut Environment,
+    predicate: MutPtr<i32>,
+    context: MutVoidPtr,
+    work: GuestFunction,
+) {
     if env.mem.read(predicate) == 0 {
         env.mem.write(predicate, 1);
         let () = work.call_from_host(env, (context,));
@@ -131,14 +161,24 @@ fn dispatch_once_f(env: &mut Environment, predicate: MutPtr<i32>, context: MutVo
     }
 }
 
-fn dispatch_set_target_queue(_env: &mut Environment, _object: MutVoidPtr, _queue: dispatch_queue_t) {}
+fn dispatch_set_target_queue(
+    _env: &mut Environment,
+    _object: MutVoidPtr,
+    _queue: dispatch_queue_t,
+) {
+}
 
 // Groups: blocks run inline (see module note), so a group is never pending.
 // ponytail: work that the group block itself dispatch_async()s is not tracked.
 fn dispatch_group_create(env: &mut Environment) -> MutPtr<i32> {
     env.mem.alloc_and_write(0i32)
 }
-fn dispatch_group_async(env: &mut Environment, _group: MutPtr<i32>, _queue: dispatch_queue_t, block: id) {
+fn dispatch_group_async(
+    env: &mut Environment,
+    _group: MutPtr<i32>,
+    _queue: dispatch_queue_t,
+    block: id,
+) {
     invoke_void_block(env, block);
 }
 fn dispatch_group_enter(env: &mut Environment, group: MutPtr<i32>) {
@@ -149,7 +189,12 @@ fn dispatch_group_leave(env: &mut Environment, group: MutPtr<i32>) {
     let n = env.mem.read(group);
     env.mem.write(group, n - 1);
 }
-fn dispatch_group_notify(env: &mut Environment, _group: MutPtr<i32>, _queue: dispatch_queue_t, block: id) {
+fn dispatch_group_notify(
+    env: &mut Environment,
+    _group: MutPtr<i32>,
+    _queue: dispatch_queue_t,
+    block: id,
+) {
     post_block(env, block, None);
 }
 fn dispatch_group_wait(env: &mut Environment, group: MutPtr<i32>, _timeout: u64) -> i32 {

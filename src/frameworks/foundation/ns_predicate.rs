@@ -71,12 +71,20 @@ fn parse(format: &str, mut next_arg: impl FnMut() -> String) -> Result<Vec<Claus
         };
         let regex = if op == Op::Matches {
             // MATCHES must match the whole string.
-            let pattern = format!("{}^(?:{operand})$", if case_insensitive { "(?i)" } else { "" });
+            let pattern = format!(
+                "{}^(?:{operand})$",
+                if case_insensitive { "(?i)" } else { "" }
+            );
             Some(regex_lite::Regex::new(&pattern).map_err(|e| e.to_string())?)
         } else {
             None
         };
-        clauses.push(Clause { op, case_insensitive, operand, regex });
+        clauses.push(Clause {
+            op,
+            case_insensitive,
+            operand,
+            regex,
+        });
     }
     Ok(clauses)
 }
@@ -107,7 +115,10 @@ pub fn evaluate_with_object(env: &mut Environment, predicate: id, object: id) ->
         return false;
     }
     let value = to_rust_string(env, object).to_string();
-    evaluate(&env.objc.borrow::<NSPredicateHostObject>(predicate).clauses, &value)
+    evaluate(
+        &env.objc.borrow::<NSPredicateHostObject>(predicate).clauses,
+        &value,
+    )
 }
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -150,13 +161,20 @@ mod tests {
     #[test]
     fn game_predicates() {
         let mut args = vec!["Car".to_string(), "bmw".to_string()].into_iter();
-        let begins = parse("self BEGINSWITH[c] %@ OR self BEGINSWITH[c] %@", || args.next().unwrap()).unwrap();
+        let begins = parse("self BEGINSWITH[c] %@ OR self BEGINSWITH[c] %@", || {
+            args.next().unwrap()
+        })
+        .unwrap();
         assert!(evaluate(&begins, "car_1.png"));
         assert!(evaluate(&begins, "BMW_x"));
         assert!(!evaluate(&begins, "xcar"));
 
         // As stored in the binary: backslashes are doubled inside the literal.
-        let matches = parse(r"self MATCHES '^[^_]+_[^_]+_[^\\.]+\\.(jpg|png)$'", || unreachable!()).unwrap();
+        let matches = parse(
+            r"self MATCHES '^[^_]+_[^_]+_[^\\.]+\\.(jpg|png)$'",
+            || unreachable!(),
+        )
+        .unwrap();
         assert!(evaluate(&matches, "scene_1_front.jpg"));
         assert!(!evaluate(&matches, "scene_1.jpg"));
         assert!(!evaluate(&matches, "scene_1_front.gif"));

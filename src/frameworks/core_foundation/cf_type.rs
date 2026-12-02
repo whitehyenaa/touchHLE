@@ -72,13 +72,27 @@ fn CFGetTypeID(env: &mut Environment, object: CFTypeRef) -> CFTypeID {
     }
     1
 }
-fn CFStringGetTypeID(_env: &mut Environment) -> CFTypeID { 7 }
-fn CFDictionaryGetTypeID(_env: &mut Environment) -> CFTypeID { 18 }
-fn CFArrayGetTypeID(_env: &mut Environment) -> CFTypeID { 19 }
-fn CFDataGetTypeID(_env: &mut Environment) -> CFTypeID { 20 }
-fn CFNumberGetTypeID(_env: &mut Environment) -> CFTypeID { 22 }
-fn CFNullGetTypeID(_env: &mut Environment) -> CFTypeID { 16 }
-fn CFDateGetTypeID(_env: &mut Environment) -> CFTypeID { 42 }
+fn CFStringGetTypeID(_env: &mut Environment) -> CFTypeID {
+    7
+}
+fn CFDictionaryGetTypeID(_env: &mut Environment) -> CFTypeID {
+    18
+}
+fn CFArrayGetTypeID(_env: &mut Environment) -> CFTypeID {
+    19
+}
+fn CFDataGetTypeID(_env: &mut Environment) -> CFTypeID {
+    20
+}
+fn CFNumberGetTypeID(_env: &mut Environment) -> CFTypeID {
+    22
+}
+fn CFNullGetTypeID(_env: &mut Environment) -> CFTypeID {
+    16
+}
+fn CFDateGetTypeID(_env: &mut Environment) -> CFTypeID {
+    42
+}
 
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFMakeCollectable(_)),

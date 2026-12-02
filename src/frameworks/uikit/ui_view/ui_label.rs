@@ -8,7 +8,6 @@
 use crate::frameworks::core_graphics::cg_context::CGContextSetRGBFillColor;
 use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::ns_string::{from_rust_string, get_static_str, to_rust_string};
-use crate::Environment;
 use crate::frameworks::foundation::NSInteger;
 use crate::frameworks::uikit::ui_color;
 use crate::frameworks::uikit::ui_font::{
@@ -17,9 +16,10 @@ use crate::frameworks::uikit::ui_font::{
 };
 use crate::frameworks::uikit::ui_graphics::UIGraphicsGetCurrentContext;
 use crate::objc::{
-    id, impl_HostObject_with_superclass, msg, msg_class, msg_super, nil, objc_classes, release,
-    retain, autorelease, todo_objc_setter, ClassExports, NSZonePtr,
+    autorelease, id, impl_HostObject_with_superclass, msg, msg_class, msg_super, nil, objc_classes,
+    release, retain, todo_objc_setter, ClassExports, NSZonePtr,
 };
+use crate::Environment;
 
 type UIBaselineAdjustment = NSInteger;
 
@@ -63,7 +63,11 @@ fn fit_single_line(
     if adjusts {
         let size: CGFloat = msg![env; font pointSize];
         // iOS treats minimumFontSize 0 as "no limit"; keep text legible.
-        let floor = if min_size > 0.0 { min_size } else { (size * 0.5).max(6.0) };
+        let floor = if min_size > 0.0 {
+            min_size
+        } else {
+            (size * 0.5).max(6.0)
+        };
         let target = (size * width / full).max(floor).floor();
         font = msg![env; font fontWithSize:target];
         if measure(env, text, font) <= width {

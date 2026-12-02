@@ -9,7 +9,9 @@
 //! shows wrong local dates.
 
 use super::{NSInteger, NSTimeInterval, NSUInteger};
-use crate::objc::{autorelease, id, msg, msg_class, nil, objc_classes, ClassExports, HostObject, NSZonePtr};
+use crate::objc::{
+    autorelease, id, msg, msg_class, nil, objc_classes, ClassExports, HostObject, NSZonePtr,
+};
 use crate::Environment;
 
 const NSUndefinedDateComponent: NSInteger = NSInteger::MAX;
@@ -67,7 +69,15 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if m <= 2 { yoe + era * 400 + 1 } else { yoe + era * 400 }, m, d)
+    (
+        if m <= 2 {
+            yoe + era * 400 + 1
+        } else {
+            yoe + era * 400
+        },
+        m,
+        d,
+    )
 }
 
 /// All fields of a reference-date interval, in UTC.
@@ -77,7 +87,18 @@ fn split(t: NSTimeInterval) -> [NSInteger; 9] {
     let (y, m, d) = civil_from_days(days);
     let weekday = (days + 4).rem_euclid(7) + 1; // 1970-01-01 was a Thursday; Sunday = 1
     let week = (days - days_from_civil(y, 1, 1)) / 7 + 1;
-    [1, y, m, d, secs / 3600, secs / 60 % 60, secs % 60, weekday, week].map(|v| v as NSInteger)
+    [
+        1,
+        y,
+        m,
+        d,
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60,
+        weekday,
+        week,
+    ]
+    .map(|v| v as NSInteger)
 }
 
 fn join(y: i64, m: i64, d: i64, secs: i64) -> NSTimeInterval {
@@ -96,7 +117,9 @@ fn new_date(env: &mut Environment, t: NSTimeInterval) -> id {
 
 fn new_components(env: &mut Environment, fields: [NSInteger; 9]) -> id {
     let comps: id = msg_class![env; NSDateComponents alloc];
-    env.objc.borrow_mut::<NSDateComponentsHostObject>(comps).fields = fields;
+    env.objc
+        .borrow_mut::<NSDateComponentsHostObject>(comps)
+        .fields = fields;
     autorelease(env, comps)
 }
 
@@ -106,7 +129,11 @@ fn fields(env: &Environment, comps: id) -> [NSInteger; 9] {
 
 /// Value of a field, treating "undefined" as `default`.
 fn get(f: &[NSInteger; 9], i: usize, default: i64) -> i64 {
-    if f[i] == NSUndefinedDateComponent { default } else { f[i] as i64 }
+    if f[i] == NSUndefinedDateComponent {
+        default
+    } else {
+        f[i] as i64
+    }
 }
 
 fn masked(all: [NSInteger; 9], units: NSUInteger) -> [NSInteger; 9] {
@@ -252,7 +279,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 };
 
 fn set_field(env: &mut Environment, comps: id, i: usize, v: NSInteger) {
-    env.objc.borrow_mut::<NSDateComponentsHostObject>(comps).fields[i] = v;
+    env.objc
+        .borrow_mut::<NSDateComponentsHostObject>(comps)
+        .fields[i] = v;
 }
 
 #[cfg(test)]

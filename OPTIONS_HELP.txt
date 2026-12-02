@@ -8,6 +8,11 @@ View options:
         in use, the result may be a bit blurry. An internal resolution larger
         than your screen's is possible, in which case the output is downscaled.
 
+    --window-size=WxH
+        Use a window of exactly W by H pixels (e.g. --window-size=1920x1080).
+        The app's output is scaled to fit it with black bars, like with
+        --fullscreen, so combine it with the scale hack for a sharp image.
+
     --upside-down
     --landscape-left
     --landscape-right

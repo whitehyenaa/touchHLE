@@ -38,6 +38,8 @@ pub struct Options {
     pub device_family: Option<DeviceFamily>,
     pub initial_orientation: DeviceOrientation,
     pub scale_hack: NonZeroU32,
+    /// Fixed window size (letterboxed like fullscreen), from --window-size=.
+    pub window_size: Option<(u32, u32)>,
     pub deadzone: f32,
     pub analog_stick_tilt_controls: bool,
     pub x_tilt_range: f32,
@@ -71,6 +73,7 @@ impl Default for Options {
             device_family: None,
             initial_orientation: DeviceOrientation::Portrait,
             scale_hack: NonZeroU32::new(1).unwrap(),
+            window_size: None,
             analog_stick_tilt_controls: true,
             deadzone: 0.1,
             x_tilt_range: 60.0,
@@ -126,6 +129,13 @@ impl Options {
             let parsed =
                 DeviceFamily::try_from(value).map_err(|_| "Invalid device family".to_string())?;
             self.device_family = Some(parsed);
+        } else if let Some(value) = arg.strip_prefix("--window-size=") {
+            let parsed = value
+                .split_once('x')
+                .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
+                .filter(|&(w, h)| (1..=16384).contains(&w) && (1..=16384).contains(&h));
+            self.window_size =
+                Some(parsed.ok_or_else(|| "Invalid window size, expected WxH".to_string())?);
         } else if let Some(value) = arg.strip_prefix("--scale-hack=") {
             self.scale_hack = value
                 .parse()
@@ -333,4 +343,18 @@ fn parse_dump_options(options: &str) -> Result<DumpingOptions, String> {
         }
     }
     Ok(dumping_options)
+}
+
+#[cfg(test)]
+mod window_size_tests {
+    use super::Options;
+
+    #[test]
+    fn parses_window_size() {
+        let mut o = Options::default();
+        assert_eq!(o.parse_argument("--window-size=1920x1080"), Ok(true));
+        assert_eq!(o.window_size, Some((1920, 1080)));
+        assert!(o.parse_argument("--window-size=1920").is_err());
+        assert!(o.parse_argument("--window-size=0x1080").is_err());
+    }
 }

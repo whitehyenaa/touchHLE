@@ -122,16 +122,29 @@ fn dump_views(env: &mut Environment, root: id, view: id, depth: usize) {
     let mut extra = String::new();
     if name.contains("ImageView") {
         let image: id = msg![env; view image];
-        let size: crate::frameworks::core_graphics::CGSize = if image == nil { Default::default() } else { msg![env; image size] };
-        extra = format!(" image={image:?} {:.0}x{:.0}", { size.width }, { size.height });
+        let size: crate::frameworks::core_graphics::CGSize = if image == nil {
+            Default::default()
+        } else {
+            msg![env; image size]
+        };
+        extra = format!(" image={image:?} {:.0}x{:.0}", { size.width }, {
+            size.height
+        });
     } else if name.contains("Label") {
         let text: id = msg![env; view text];
         if text != nil {
-            extra = format!(" text={:?}", crate::frameworks::foundation::ns_string::to_rust_string(env, text));
+            extra = format!(
+                " text={:?}",
+                crate::frameworks::foundation::ns_string::to_rust_string(env, text)
+            );
         }
     }
     let bg: id = msg![env; view backgroundColor];
-    let bg_cg: id = if bg == nil { nil } else { msg![env; bg CGColor] };
+    let bg_cg: id = if bg == nil {
+        nil
+    } else {
+        msg![env; bg CGColor]
+    };
     if bg != nil && bg_cg == nil {
         extra.push_str(" bg=<UIColor without CGColor>");
     } else if bg != nil {
@@ -147,10 +160,21 @@ fn dump_views(env: &mut Environment, root: id, view: id, depth: usize) {
     log!(
         "{:indent$}{view:?} {name} ({:.0},{:.0} {:.0}x{:.0}){}{}{}{}",
         "",
-        { f.origin.x }, { f.origin.y }, { f.size.width }, { f.size.height },
+        { f.origin.x },
+        { f.origin.y },
+        { f.size.width },
+        { f.size.height },
         if hidden { " HIDDEN" } else { "" },
-        if tag != 0 { format!(" tag={tag}") } else { String::new() },
-        if alpha < 1.0 { format!(" alpha={alpha:.2}") } else { String::new() },
+        if tag != 0 {
+            format!(" tag={tag}")
+        } else {
+            String::new()
+        },
+        if alpha < 1.0 {
+            format!(" alpha={alpha:.2}")
+        } else {
+            String::new()
+        },
         extra,
         indent = depth * 2,
     );
@@ -301,13 +325,18 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
             let (total, top) = env.objc.class_histogram(&env.mem, 40);
             log!("OBJ_STATS total={} top={:?}", total, top);
             let (_, all) = env.objc.class_histogram(&env.mem, usize::MAX);
-            let vcs: Vec<_> = all.iter().filter(|(c, _)| c.contains("Controller") || c.contains("Timer")).collect();
+            let vcs: Vec<_> = all
+                .iter()
+                .filter(|(c, _)| c.contains("Controller") || c.contains("Timer"))
+                .collect();
             log!("OBJ_STATS controllers={:?}", vcs);
             let ns_timer = env.objc.get_known_class("NSTimer", &mut env.mem);
             let mut timers: HashMap<String, usize> = HashMap::new();
             for t in env.objc.objects_of_kind(&env.mem, ns_timer) {
                 if crate::objc::ObjC::read_isa(t, &env.mem) == ns_timer {
-                    *timers.entry(crate::frameworks::foundation::ns_timer::describe(env, t)).or_default() += 1;
+                    *timers
+                        .entry(crate::frameworks::foundation::ns_timer::describe(env, t))
+                        .or_default() += 1;
                 }
             }
             log!("OBJ_STATS timers={:?}", timers);
@@ -324,14 +353,24 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
                 let subviews: id = msg![env; v subviews];
                 let n: NSUInteger = msg![env; subviews count];
                 let rc: NSUInteger = msg![env; v retainCount];
-                if n == 0 && rc == 2 && roots.get(&format!("{}(rc{})", env.objc.get_class_name(class), rc)).is_none_or(|e| e.0 < 3) {
+                if n == 0
+                    && rc == 2
+                    && roots
+                        .get(&format!("{}(rc{})", env.objc.get_class_name(class), rc))
+                        .is_none_or(|e| e.0 < 3)
+                {
                     log!("OBJ_STATS leaked-candidate {:?}", v);
                 }
-                let e = roots.entry(format!("{}(rc{})", env.objc.get_class_name(class), rc)).or_default();
+                let e = roots
+                    .entry(format!("{}(rc{})", env.objc.get_class_name(class), rc))
+                    .or_default();
                 e.0 += 1;
                 e.1 += n as usize;
             }
-            log!("OBJ_STATS detached roots (class(retainCount): count, total subviews) = {:?}", roots);
+            log!(
+                "OBJ_STATS detached roots (class(retainCount): count, total subviews) = {:?}",
+                roots
+            );
         }
         let view: id = msg![env; window hitTest:location_in_window withEvent:event];
         if view == nil {

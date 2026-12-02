@@ -359,7 +359,10 @@ fn CGRectIsEmpty(_env: &mut Environment, rect: CGRect) -> bool {
 }
 
 fn CGRectStandardize(_env: &mut Environment, rect: CGRect) -> CGRect {
-    let CGRect { mut origin, mut size } = rect;
+    let CGRect {
+        mut origin,
+        mut size,
+    } = rect;
     if size.width < 0.0 {
         origin.x += size.width;
         size.width = -size.width;

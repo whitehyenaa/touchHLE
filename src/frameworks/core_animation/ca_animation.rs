@@ -305,6 +305,31 @@ pub const CLASSES: ClassExports = objc_classes! {
 @end
 
 
+// ponytail: animates straight from the first to the last keyframe value
+// (keyTimes, per-segment timing, paths and calculation modes are ignored),
+// reusing CABasicAnimation's from/to interpolation. Real iOS derives it from
+// CAPropertyAnimation; add real keyframes if a game's motion depends on them.
+@implementation CAKeyframeAnimation: CABasicAnimation
+
+- (())setValues:(id)values {
+    let count: crate::frameworks::foundation::NSUInteger =
+        if values == nil { 0 } else { msg![env; values count] };
+    if count > 0 {
+        let first: id = msg![env; values objectAtIndex:0u32];
+        let last: id = msg![env; values objectAtIndex:(count - 1)];
+        () = msg![env; this setFromValue:first];
+        () = msg![env; this setToValue:last];
+    }
+}
+- (())setKeyTimes:(id)_key_times {}
+- (())setTimingFunctions:(id)_functions {}
+- (())setCalculationMode:(id)_mode {}
+- (())setPath:(crate::mem::ConstVoidPtr)_path {}
+- (())setRotationMode:(id)_mode {}
+
+@end
+
+
 @implementation CATransition : CAAnimation
 
 + (id)allocWithZone:(NSZonePtr)_zone {

@@ -56,11 +56,17 @@ fn parse_url(s: &str) -> UrlParts<'_> {
     let mut p = UrlParts::default();
     let (rest, fragment) = s.split_once('#').map_or((s, None), |(a, f)| (a, Some(f)));
     p.fragment = fragment;
-    let (rest, query) = rest.split_once('?').map_or((rest, None), |(a, q)| (a, Some(q)));
+    let (rest, query) = rest
+        .split_once('?')
+        .map_or((rest, None), |(a, q)| (a, Some(q)));
     p.query = query;
     let mut rest = rest;
     if let Some((scheme, r)) = rest.split_once(':') {
-        if !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) {
+        if !scheme.is_empty()
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+        {
             p.scheme = Some(scheme);
             rest = r;
         }
@@ -70,14 +76,18 @@ fn parse_url(s: &str) -> UrlParts<'_> {
         rest = path;
         let host_port = match auth.rsplit_once('@') {
             Some((userinfo, hp)) => {
-                let (u, pw) = userinfo.split_once(':').map_or((userinfo, None), |(u, pw)| (u, Some(pw)));
+                let (u, pw) = userinfo
+                    .split_once(':')
+                    .map_or((userinfo, None), |(u, pw)| (u, Some(pw)));
                 p.user = Some(u);
                 p.password = pw;
                 hp
             }
             None => auth,
         };
-        let (host, port) = host_port.rsplit_once(':').map_or((host_port, None), |(h, pt)| (h, Some(pt)));
+        let (host, port) = host_port
+            .rsplit_once(':')
+            .map_or((host_port, None), |(h, pt)| (h, Some(pt)));
         p.host = Some(host);
         p.port = port;
     }
@@ -331,12 +341,24 @@ mod tests {
         let p = parse_url("https://bob:pw@api.example.com:8080/v1/x.json?a=1&b=2#top");
         assert_eq!(
             (p.scheme, p.user, p.password, p.host, p.port, p.path, p.query, p.fragment),
-            (Some("https"), Some("bob"), Some("pw"), Some("api.example.com"), Some("8080"), "/v1/x.json", Some("a=1&b=2"), Some("top"))
+            (
+                Some("https"),
+                Some("bob"),
+                Some("pw"),
+                Some("api.example.com"),
+                Some("8080"),
+                "/v1/x.json",
+                Some("a=1&b=2"),
+                Some("top")
+            )
         );
         let p = parse_url("http://example.com");
         assert_eq!((p.host, p.port, p.path), (Some("example.com"), None, ""));
         let p = parse_url("weixin://app/wx123/");
-        assert_eq!((p.scheme, p.host, p.path), (Some("weixin"), Some("app"), "/wx123/"));
+        assert_eq!(
+            (p.scheme, p.host, p.path),
+            (Some("weixin"), Some("app"), "/wx123/")
+        );
         assert_eq!(parse_url("/just/a/path").path, "/just/a/path");
     }
 }

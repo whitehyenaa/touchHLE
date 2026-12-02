@@ -65,7 +65,11 @@ fn CFDataGetBytes(env: &mut Environment, data: CFDataRef, range: CFRange, buffer
     msg![env; data getBytes:buffer range:range]
 }
 
-fn CFDataCreateMutable(env: &mut Environment, _allocator: CFAllocatorRef, _capacity: CFIndex) -> CFDataRef {
+fn CFDataCreateMutable(
+    env: &mut Environment,
+    _allocator: CFAllocatorRef,
+    _capacity: CFIndex,
+) -> CFDataRef {
     msg_class![env; NSMutableData new]
 }
 

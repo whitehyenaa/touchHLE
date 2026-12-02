@@ -530,7 +530,8 @@ fn substitute_classes(
         || name.starts_with("ASI") // ASIHTTPRequest (no networking anyway)
         || ["AFHTTP", "AFURLConnection", "AFJSON", "AFImage", "AFXML", "AFPropertyList", "AFNetworkActivity", "AFMultipart", "AFStreamingMultipart", "AFQueryString"]
             .iter()
-            .any(|p| name.starts_with(p))) // AFNetworking, same reason
+            .any(|p| name.starts_with(p)))
+    // AFNetworking, same reason
     {
         return None;
     }
@@ -1132,12 +1133,20 @@ pub(super) fn objc_getMetaClass(env: &mut Environment, name: ConstPtr<u8>) -> id
 
 pub(super) fn class_getName(env: &mut Environment, cls: Class) -> ConstPtr<u8> {
     // ponytail: allocates a fresh C string per call; intern if apps loop on it.
-    let name = if cls == nil { "nil".to_string() } else { env.objc.get_class_name(cls).to_string() };
+    let name = if cls == nil {
+        "nil".to_string()
+    } else {
+        env.objc.get_class_name(cls).to_string()
+    };
     env.mem.alloc_and_write_cstr(name.as_bytes()).cast_const()
 }
 
 pub(super) fn object_getClassName(env: &mut Environment, obj: id) -> ConstPtr<u8> {
-    let cls = if obj == nil { nil } else { ObjC::read_isa(obj, &env.mem) };
+    let cls = if obj == nil {
+        nil
+    } else {
+        ObjC::read_isa(obj, &env.mem)
+    };
     class_getName(env, cls)
 }
 

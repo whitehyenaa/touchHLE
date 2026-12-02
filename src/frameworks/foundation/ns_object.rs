@@ -21,8 +21,8 @@ use crate::frameworks::foundation::ns_thread::detach_new_thread_inner;
 use crate::libc::semaphore::{host_destroy_semaphore, sem_wait};
 use crate::mem::MutVoidPtr;
 use crate::objc::{
-    autorelease, id, msg, msg_class, msg_send, msg_send_no_type_checking, nil, objc_classes,
-    Class, ClassExports, NSZonePtr, ObjC, TrivialHostObject, SEL,
+    autorelease, id, msg, msg_class, msg_send, msg_send_no_type_checking, nil, objc_classes, Class,
+    ClassExports, NSZonePtr, ObjC, TrivialHostObject, SEL,
 };
 use crate::objc::{class_getMethodImplementation, IMP};
 
@@ -440,5 +440,9 @@ fn trace_rc(env: &mut crate::Environment, obj: id, op: &str) {
         return;
     }
     let regs = env.cpu.regs();
-    log!("RC {op} {obj:?} lr={:#x} pc={:#x}", regs[crate::cpu::Cpu::LR], regs[crate::cpu::Cpu::PC]);
+    log!(
+        "RC {op} {obj:?} lr={:#x} pc={:#x}",
+        regs[crate::cpu::Cpu::LR],
+        regs[crate::cpu::Cpu::PC]
+    );
 }

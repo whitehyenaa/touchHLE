@@ -28,7 +28,7 @@ fn CFArrayCreateMutable(
 ) -> CFMutableArrayRef {
     assert!(allocator == kCFAllocatorDefault || env.mem.read(allocator).is_system_default()); // unimplemented
     let _ = capacity; // only a hint
-    // ponytail: any callbacks are assumed to be kCFTypeArrayCallBacks (retain).
+                      // ponytail: any callbacks are assumed to be kCFTypeArrayCallBacks (retain).
     if callbacks.is_null() {
         msg_class![env; _touchHLE_NSMutableArray_non_retaining new]
     } else {

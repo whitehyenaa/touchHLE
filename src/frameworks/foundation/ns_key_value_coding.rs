@@ -81,7 +81,10 @@ fn method_type(env: &Environment, class: Class, sel: SEL, index: usize) -> u8 {
         return b'@';
     };
     let enc = env.mem.cstr_at_utf8(sig).unwrap_or("@");
-    split_types(enc).get(index).and_then(|t| t.bytes().next()).unwrap_or(b'@')
+    split_types(enc)
+        .get(index)
+        .and_then(|t| t.bytes().next())
+        .unwrap_or(b'@')
 }
 
 fn find_method(env: &Environment, class: Class, names: &[String]) -> Option<SEL> {
@@ -91,20 +94,36 @@ fn find_method(env: &Environment, class: Class, names: &[String]) -> Option<SEL>
     })
 }
 
-fn find_ivar(env: &Environment, mem: &Mem, this: id, key: &str, cap: &str) -> Option<crate::mem::MutVoidPtr> {
-    [format!("_{key}"), format!("_is{cap}"), key.to_string(), format!("is{cap}")]
-        .iter()
-        .find_map(|n| env.objc.object_lookup_ivar(mem, this, n))
-        .map(|p| p.cast())
+fn find_ivar(
+    env: &Environment,
+    mem: &Mem,
+    this: id,
+    key: &str,
+    cap: &str,
+) -> Option<crate::mem::MutVoidPtr> {
+    [
+        format!("_{key}"),
+        format!("_is{cap}"),
+        key.to_string(),
+        format!("is{cap}"),
+    ]
+    .iter()
+    .find_map(|n| env.objc.object_lookup_ivar(mem, this, n))
+    .map(|p| p.cast())
 }
 
 fn capitalize(key: &str) -> String {
     let mut c = key.chars();
-    c.next().map_or_else(String::new, |f| f.to_ascii_uppercase().to_string() + c.as_str())
+    c.next().map_or_else(String::new, |f| {
+        f.to_ascii_uppercase().to_string() + c.as_str()
+    })
 }
 
 fn access_ivars_directly(env: &mut Environment, class: Class) -> bool {
-    let sel = env.objc.lookup_selector("accessInstanceVariablesDirectly").unwrap();
+    let sel = env
+        .objc
+        .lookup_selector("accessInstanceVariablesDirectly")
+        .unwrap();
     msg_send(env, (class, sel))
 }
 
@@ -113,7 +132,12 @@ pub fn value_for_key(env: &mut Environment, this: id, key: id) -> id {
     let cap = capitalize(&key_string);
     let class: Class = ObjC::read_isa(this, &env.mem);
 
-    let getters = [format!("get{cap}"), key_string.clone(), format!("is{cap}"), format!("_{key_string}")];
+    let getters = [
+        format!("get{cap}"),
+        key_string.clone(),
+        format!("is{cap}"),
+        format!("_{key_string}"),
+    ];
     if let Some(sel) = find_method(env, class, &getters) {
         let t = method_type(env, class, sel, 0);
         return call_getter_boxed(env, this, sel, t);
@@ -184,7 +208,10 @@ fn call_getter_boxed(env: &mut Environment, this: id, sel: SEL, t: u8) -> id {
         b'Q' => boxed!(u64, numberWithUnsignedLongLong),
         b'f' => boxed!(f32, numberWithFloat),
         b'd' => boxed!(f64, numberWithDouble),
-        _ => panic!("valueForKey: unsupported accessor return type {:?}", t as char),
+        _ => panic!(
+            "valueForKey: unsupported accessor return type {:?}",
+            t as char
+        ),
     }
 }
 
@@ -218,7 +245,10 @@ fn call_setter_unboxed(env: &mut Environment, this: id, sel: SEL, t: u8, value: 
         b'Q' => unboxed!(u64, unsignedLongLongValue),
         b'f' => unboxed!(f32, floatValue),
         b'd' => unboxed!(f64, doubleValue),
-        _ => panic!("setValue:forKey: unsupported accessor argument type {:?}", t as char),
+        _ => panic!(
+            "setValue:forKey: unsupported accessor argument type {:?}",
+            t as char
+        ),
     }
 }
 
@@ -229,8 +259,17 @@ mod tests {
     #[test]
     fn splits_method_encodings() {
         assert_eq!(split_types("v12@0:4c8"), ["v", "@", ":", "c"]);
-        assert_eq!(split_types("@\"NSString\"8@0:4"), ["@\"NSString\"", "@", ":"]);
-        assert_eq!(split_types("v24@0:4{CGRect={CGPoint=ff}{CGSize=ff}}8"), ["v", "@", ":", "{CGRect={CGPoint=ff}{CGSize=ff}}"]);
-        assert_eq!(split_types("Vv16@0:4^{x=i}8r*12"), ["v", "@", ":", "^{x=i}", "*"]);
+        assert_eq!(
+            split_types("@\"NSString\"8@0:4"),
+            ["@\"NSString\"", "@", ":"]
+        );
+        assert_eq!(
+            split_types("v24@0:4{CGRect={CGPoint=ff}{CGSize=ff}}8"),
+            ["v", "@", ":", "{CGRect={CGPoint=ff}{CGSize=ff}}"]
+        );
+        assert_eq!(
+            split_types("Vv16@0:4^{x=i}8r*12"),
+            ["v", "@", ":", "^{x=i}", "*"]
+        );
     }
 }

@@ -14,7 +14,9 @@
 //! the normal NSObject refcounting applies to them, and their `dealloc` runs
 //! the block's dispose helper.
 
-use super::{id, msg, nil, objc_classes, release, retain, ClassExports, HostObject, TrivialHostObject};
+use super::{
+    id, msg, nil, objc_classes, release, retain, ClassExports, HostObject, TrivialHostObject,
+};
 use crate::abi::{CallFromHost, GuestFunction};
 use crate::dyld::{ConstantExports, HostConstant};
 use crate::mem::{ConstVoidPtr, GuestUSize, MutPtr, MutVoidPtr, Ptr, SafeRead};
@@ -168,8 +170,7 @@ fn byref_release(env: &mut Environment, byref: MutVoidPtr) {
     }
     let count = fwd_hdr.flags & BLOCK_REFCOUNT_MASK;
     if count > 2 {
-        env.mem
-            .write(fwd.cast::<u32>() + 2, fwd_hdr.flags - 2);
+        env.mem.write(fwd.cast::<u32>() + 2, fwd_hdr.flags - 2);
         return;
     }
     if fwd_hdr.flags & BLOCK_HAS_COPY_DISPOSE != 0 {
@@ -223,9 +224,9 @@ pub fn block_isa_for_symbol(env_objc_name: &str) -> Option<&'static str> {
         "__NSConcreteStackBlock" => Some("__NSStackBlock__"),
         "__NSConcreteGlobalBlock" => Some("__NSGlobalBlock__"),
         "__NSConcreteMallocBlock" => Some("__NSMallocBlock__"),
-        "__NSConcreteAutoBlock" | "__NSConcreteFinalizingBlock" | "__NSConcreteWeakBlockVariable" => {
-            Some("__NSMallocBlock__")
-        }
+        "__NSConcreteAutoBlock"
+        | "__NSConcreteFinalizingBlock"
+        | "__NSConcreteWeakBlockVariable" => Some("__NSMallocBlock__"),
         _ => None,
     }
 }
@@ -247,21 +248,39 @@ pub fn new_deferred_block_call(env: &mut Environment, block: id, arg: u32) -> id
 
 /// Like [new_deferred_block_call] with 1-3 arguments; `retained` objects are
 /// held until the call is done.
-pub fn new_deferred_block_call_n(env: &mut Environment, block: id, args: &[u32], retained: &[id]) -> id {
+pub fn new_deferred_block_call_n(
+    env: &mut Environment,
+    block: id,
+    args: &[u32],
+    retained: &[id],
+) -> id {
     assert!((1..=3).contains(&args.len()));
     let block = _Block_copy(env, block);
     for &obj in retained {
         retain(env, obj);
     }
     let class = class_named(env, "_touchHLE_DeferredBlockCall");
-    let host = DeferredBlockCall { block, args: args.to_vec(), retained: retained.to_vec() };
+    let host = DeferredBlockCall {
+        block,
+        args: args.to_vec(),
+        retained: retained.to_vec(),
+    };
     env.objc.alloc_object(class, Box::new(host), &mut env.mem)
 }
 
 pub const CONSTANTS: ConstantExports = &[
-    ("__NSConcreteStackBlock", HostConstant::Custom(stack_block_class)),
-    ("__NSConcreteGlobalBlock", HostConstant::Custom(global_block_class)),
-    ("__NSConcreteMallocBlock", HostConstant::Custom(malloc_block_class)),
+    (
+        "__NSConcreteStackBlock",
+        HostConstant::Custom(stack_block_class),
+    ),
+    (
+        "__NSConcreteGlobalBlock",
+        HostConstant::Custom(global_block_class),
+    ),
+    (
+        "__NSConcreteMallocBlock",
+        HostConstant::Custom(malloc_block_class),
+    ),
 ];
 
 pub const CLASSES: ClassExports = objc_classes! {

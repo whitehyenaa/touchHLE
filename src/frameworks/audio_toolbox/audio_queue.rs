@@ -837,6 +837,15 @@ pub fn handle_audio_queue(env: &mut Environment, in_aq: AudioQueueRef) {
         );
 
         let () = callback_proc.call_from_host(env, (callback_user_data, in_aq, buffer_ref));
+
+        // The callback may dispose of the queue (e.g. an AVAudioPlayer whose
+        // finish delegate releases it); its buffers and source are gone then.
+        if !State::get(&mut env.framework_state)
+            .audio_queues
+            .contains_key(&in_aq)
+        {
+            return;
+        }
     }
 
     // Push new buffers etc.

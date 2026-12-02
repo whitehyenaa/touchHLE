@@ -148,7 +148,7 @@ struct AppPickerDelegateHostObject {
     orientation_landscape_right: bool,
     analog_stick_tilt_controls: Option<bool>,
     network: Option<bool>,
-    fullscreen: Option<bool>,
+    window_mode: Option<usize>,
 }
 impl HostObject for AppPickerDelegateHostObject {}
 
@@ -233,9 +233,14 @@ const CLASSES: ClassExports = objc_classes! {
     let switch_state: bool = msg![env; switch isOn];
     env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).network = Some(switch_state);
 }
-- (())fullscreen:(id)switch { // UISwitch*
-    let switch_state: bool = msg![env; switch isOn];
-    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).fullscreen = Some(switch_state);
+- (())windowDefault {
+    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).window_mode = Some(0);
+}
+- (())windowFullscreen {
+    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).window_mode = Some(1);
+}
+- (())window1080p {
+    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).window_mode = Some(2);
 }
 
 - (())openFileManager {
@@ -305,7 +310,6 @@ fn app_picker_inner(
     env: &mut Environment,
     mut apps: Result<Vec<AppInfo>, String>,
 ) -> (PathBuf, Vec<String>) {
-    let mut option_args = Vec::new();
     // Note that objects are generally not released in this code, because they
     // don't need to be: the entire Environment is thrown away at the end.
 
@@ -526,12 +530,36 @@ fn app_picker_inner(
     let mut copyright_info_stuff = setup_copyright_info(env, delegate, main_view, app_frame);
     let mut copyright_info_page_idx = 0;
 
-    let quick_options_stuff = setup_quick_options(env, delegate, main_view, app_frame);
-    let mut quick_options_scale_hack: Option<NonZeroU32> = None;
-    let mut quick_options_fullscreen: Option<()> = None;
-    let mut quick_options_orientation: Option<DeviceOrientation> = None;
-    let mut quick_options_analog_stick_tilt_controls = true;
-    let mut quick_options_network = false;
+    // Quick options are remembered between runs (saved when an app is picked).
+    let saved = load_quick_options();
+    let has = |arg: &str| saved.iter().any(|a| a == arg);
+    let mut quick_options_scale_hack: Option<NonZeroU32> = saved
+        .iter()
+        .find_map(|a| a.strip_prefix("--scale-hack=")?.parse().ok());
+    let mut quick_options_orientation: Option<DeviceOrientation> = if has("--landscape-left") {
+        Some(DeviceOrientation::LandscapeLeft)
+    } else if has("--landscape-right") {
+        Some(DeviceOrientation::LandscapeRight)
+    } else if has("--upside-down") {
+        Some(DeviceOrientation::PortraitUpsideDown)
+    } else {
+        None
+    };
+    let mut quick_options_window = WINDOW_MODES
+        .iter()
+        .position(|&(_, arg)| arg.is_some_and(has))
+        .unwrap_or(0);
+    let mut quick_options_analog_stick_tilt_controls = !has("--disable-analog-stick-tilt-controls");
+    let mut quick_options_network = has("--allow-network-access");
+
+    let quick_options_stuff = setup_quick_options(
+        env,
+        delegate,
+        main_view,
+        app_frame,
+        quick_options_network,
+        quick_options_analog_stick_tilt_controls,
+    );
 
     fn update_quick_option_buttons(env: &mut Environment, buttons: &[id], selected_idx: usize) {
         for (idx, &button) in buttons.iter().enumerate() {
@@ -571,6 +599,11 @@ fn app_picker_inner(
         env,
         &quick_options_stuff.orientation_buttons,
         quick_options_orientation,
+    );
+    update_quick_option_buttons(
+        env,
+        &quick_options_stuff.window_buttons,
+        quick_options_window,
     );
 
     () = msg![env; window makeKeyAndVisible];
@@ -714,15 +747,14 @@ fn app_picker_inner(
             quick_options_analog_stick_tilt_controls = enabled;
         } else if let Some(enabled) = std::mem::take(&mut host_obj.network) {
             quick_options_network = enabled;
-        } else if let Some(fullscreen) = std::mem::take(&mut host_obj.fullscreen) {
-            quick_options_fullscreen = match fullscreen {
-                false => None,
-                true => Some(()),
-            };
+        } else if let Some(mode) = std::mem::take(&mut host_obj.window_mode) {
+            quick_options_window = mode;
+            update_quick_option_buttons(env, &quick_options_stuff.window_buttons, mode);
         }
     };
 
     // Apply user-specified overrides
+    let mut option_args = Vec::new();
     if let Some(scale_hack) = quick_options_scale_hack {
         option_args.push(format!("--scale-hack={}", scale_hack.get()));
     }
@@ -737,8 +769,8 @@ fn app_picker_inner(
             .to_string(),
         );
     }
-    if let Some(()) = quick_options_fullscreen {
-        option_args.push("--fullscreen".to_string());
+    if let Some(arg) = WINDOW_MODES[quick_options_window].1 {
+        option_args.push(arg.to_string());
     }
     if !quick_options_analog_stick_tilt_controls {
         option_args.push("--disable-analog-stick-tilt-controls".to_string());
@@ -746,6 +778,7 @@ fn app_picker_inner(
     if quick_options_network {
         option_args.push("--allow-network-access".to_string());
     }
+    save_quick_options(&option_args);
 
     // Return the environment so some parts of it can be salvaged.
     (app_path, option_args)
@@ -1264,6 +1297,31 @@ struct QuickOptionsStuff {
     main_view: id,
     scale_hack_buttons: [id; 5],
     orientation_buttons: [id; 4],
+    /// Empty on always-fullscreen platforms.
+    window_buttons: Vec<id>,
+}
+
+/// Window row of the quick options: (button title, option argument).
+const WINDOW_MODES: [(&str, Option<&str>); 3] = [
+    ("Default", None),
+    ("Fullscreen", Some("--fullscreen")),
+    ("1920×1080", Some("--window-size=1920x1080")),
+];
+
+fn quick_options_path() -> PathBuf {
+    paths::user_data_base_path().join("touchHLE_quick_options.txt")
+}
+fn load_quick_options() -> Vec<String> {
+    std::fs::read_to_string(quick_options_path())
+        .map(|s| s.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+fn save_quick_options(args: &[String]) {
+    let mut text = args.join("\n");
+    text.push('\n');
+    if let Err(e) = std::fs::write(quick_options_path(), text) {
+        echo!("Couldn't save quick options: {}", e);
+    }
 }
 
 fn setup_quick_options(
@@ -1271,6 +1329,8 @@ fn setup_quick_options(
     delegate: id,
     super_view: id,
     app_frame: CGRect,
+    network: bool,
+    analog_stick_tilt_controls: bool,
 ) -> QuickOptionsStuff {
     // UIView*
     let main_frame = CGRect {
@@ -1344,12 +1404,16 @@ fn setup_quick_options(
             ("↓", "orientationPortraitUpsideDown"),
         ]),
         RowKind::Label("Network access"),
-        RowKind::Switch("network:", false),
+        RowKind::Switch("network:", network),
         RowKind::Label("Use analog sticks for tilt controls"),
-        RowKind::Switch("analogStickTiltControls:", true),
+        RowKind::Switch("analogStickTiltControls:", analog_stick_tilt_controls),
         // ---- (divider for stuff skipped below)
-        RowKind::Label("Fullscreen (override)"),
-        RowKind::Switch("fullscreen:", false),
+        RowKind::Label("Window (override)"),
+        RowKind::Buttons(&[
+            ("Default", "windowDefault"),
+            ("Fullscreen", "windowFullscreen"),
+            ("1920×1080", "window1080p"),
+        ]),
     ];
     let rows_len_full = rows.len();
     let rows = if crate::window::Window::rotatable_fullscreen() {
@@ -1421,5 +1485,6 @@ fn setup_quick_options(
         main_view,
         scale_hack_buttons: button_rows[0][..].try_into().unwrap(),
         orientation_buttons: button_rows[1][..].try_into().unwrap(),
+        window_buttons: button_rows.get(2).cloned().unwrap_or_default(),
     }
 }

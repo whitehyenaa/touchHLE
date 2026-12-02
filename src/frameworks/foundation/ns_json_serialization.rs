@@ -10,7 +10,9 @@ use super::ns_string::{from_rust_string, to_rust_string};
 use super::ns_value::NSNumberHostObject;
 use super::NSUInteger;
 use crate::mem::{MutPtr, MutVoidPtr};
-use crate::objc::{autorelease, id, msg, msg_class, nil, objc_classes, release, Class, ClassExports};
+use crate::objc::{
+    autorelease, id, msg, msg_class, nil, objc_classes, release, Class, ClassExports,
+};
 use crate::Environment;
 use serde_json::{Map, Number, Value};
 
@@ -103,8 +105,12 @@ fn from_ns(env: &mut Environment, obj: id) -> Option<Value> {
     if is_kind(env, obj, number) {
         return Some(match env.objc.borrow::<NSNumberHostObject>(obj) {
             NSNumberHostObject::Bool(b) => Value::Bool(*b),
-            NSNumberHostObject::Float(f) => Number::from_f64(*f as f64).map_or(Value::Null, Value::Number),
-            NSNumberHostObject::Double(f) => Number::from_f64(*f).map_or(Value::Null, Value::Number),
+            NSNumberHostObject::Float(f) => {
+                Number::from_f64(*f as f64).map_or(Value::Null, Value::Number)
+            }
+            NSNumberHostObject::Double(f) => {
+                Number::from_f64(*f).map_or(Value::Null, Value::Number)
+            }
             NSNumberHostObject::UnsignedLongLong(u) => Value::Number((*u).into()),
             _ => {
                 let i: i64 = msg![env; obj longLongValue];

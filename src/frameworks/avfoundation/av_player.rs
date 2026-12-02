@@ -25,7 +25,10 @@ use crate::frameworks::foundation::ns_array;
 use crate::frameworks::foundation::ns_string::get_static_str;
 use crate::frameworks::foundation::ns_url::to_rust_path;
 use crate::mem::{ConstVoidPtr, MutPtr, MutVoidPtr};
-use crate::objc::{autorelease, id, msg, msg_class, msg_super, nil, objc_classes, release, retain, ClassExports, HostObject, NSZonePtr};
+use crate::objc::{
+    autorelease, id, msg, msg_class, msg_super, nil, objc_classes, release, retain, ClassExports,
+    HostObject, NSZonePtr,
+};
 use crate::Environment;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -82,7 +85,14 @@ impl Playback {
 }
 
 fn open_playback(env: &mut Environment, item: id) -> Playback {
-    let mut pb = Playback { item, stream: None, audio: None, base: 0.0, length: 1.0, started: None };
+    let mut pb = Playback {
+        item,
+        stream: None,
+        audio: None,
+        base: 0.0,
+        length: 1.0,
+        started: None,
+    };
     let url = env.objc.borrow::<AVPlayerItemHostObject>(item).url;
     if url == nil {
         return pb;
@@ -93,12 +103,25 @@ fn open_playback(env: &mut Environment, item: id) -> Playback {
         return pb;
     };
     if let Ok(pcm) = decode_symphonia_to_pcm(std::io::Cursor::new(data.clone())) {
-        let format = if pcm.channels == 1 { al::AL_FORMAT_MONO16 } else { al::AL_FORMAT_STEREO16 };
-        let ctx = env.framework_state.audio_toolbox.make_al_context_current(&mut env.openal_manager);
+        let format = if pcm.channels == 1 {
+            al::AL_FORMAT_MONO16
+        } else {
+            al::AL_FORMAT_STEREO16
+        };
+        let ctx = env
+            .framework_state
+            .audio_toolbox
+            .make_al_context_current(&mut env.openal_manager);
         let (mut buffer, mut source) = (0, 0);
         unsafe {
             ctx.GenBuffers(1, &mut buffer);
-            ctx.BufferData(buffer, format, pcm.bytes.as_ptr().cast(), pcm.bytes.len() as _, pcm.sample_rate as _);
+            ctx.BufferData(
+                buffer,
+                format,
+                pcm.bytes.as_ptr().cast(),
+                pcm.bytes.len() as _,
+                pcm.sample_rate as _,
+            );
             ctx.GenSources(1, &mut source);
             ctx.Sourcei(source, al::AL_BUFFER, buffer as _);
             assert_eq!(ctx.GetError(), 0);
@@ -120,7 +143,10 @@ fn open_playback(env: &mut Environment, item: id) -> Playback {
 /// Play (true) or pause (false) the audio track.
 fn set_audio_playing(env: &mut Environment, pb: &Playback, playing: bool) {
     let Some((_, source)) = pb.audio else { return };
-    let ctx = env.framework_state.audio_toolbox.make_al_context_current(&mut env.openal_manager);
+    let ctx = env
+        .framework_state
+        .audio_toolbox
+        .make_al_context_current(&mut env.openal_manager);
     unsafe {
         if playing {
             ctx.SourcePlay(source)
@@ -131,8 +157,13 @@ fn set_audio_playing(env: &mut Environment, pb: &Playback, playing: bool) {
 }
 
 fn free_audio(env: &mut Environment, audio: Option<(ALuint, ALuint)>) {
-    let Some((buffer, source)) = audio else { return };
-    let ctx = env.framework_state.audio_toolbox.make_al_context_current(&mut env.openal_manager);
+    let Some((buffer, source)) = audio else {
+        return;
+    };
+    let ctx = env
+        .framework_state
+        .audio_toolbox
+        .make_al_context_current(&mut env.openal_manager);
     unsafe {
         ctx.SourceStop(source);
         ctx.DeleteSources(1, &source);
@@ -177,7 +208,11 @@ pub fn update_videos(env: &mut Environment) {
         }
     }
     for (player, item) in ended {
-        let audio = PLAYBACKS.with(|p| p.borrow_mut().get_mut(&player).and_then(|pb| pb.audio.take()));
+        let audio = PLAYBACKS.with(|p| {
+            p.borrow_mut()
+                .get_mut(&player)
+                .and_then(|pb| pb.audio.take())
+        });
         free_audio(env, audio);
         let name = get_static_str(env, AVPlayerItemDidPlayToEndTimeNotification);
         let center: id = msg_class![env; NSNotificationCenter defaultCenter];
@@ -204,8 +239,14 @@ fn cm_time_constant(env: &mut Environment, timescale: i32, flags: u32) -> ConstV
 
 pub const CONSTANTS: ConstantExports = &[
     ("_AVMediaTypeAudio", HostConstant::NSString("soun")),
-    ("_kCMTimeZero", HostConstant::Custom(|env| cm_time_constant(env, 1, 1))),
-    ("_kCMTimeInvalid", HostConstant::Custom(|env| cm_time_constant(env, 0, 0))),
+    (
+        "_kCMTimeZero",
+        HostConstant::Custom(|env| cm_time_constant(env, 1, 1)),
+    ),
+    (
+        "_kCMTimeInvalid",
+        HostConstant::Custom(|env| cm_time_constant(env, 0, 0)),
+    ),
 ];
 
 /// ponytail: players and items are ready immediately, so the only KVO change
@@ -237,7 +278,9 @@ fn unqueue_kvo(env: &mut Environment, object: id, observer: id) {
         let mut p = p.borrow_mut();
         let (gone, rest) = p.drain(..).partition(|e| e.0 == object && e.1 == observer);
         *p = rest;
-        gone.into_iter().map(|e: (id, id, id, MutVoidPtr)| e.2).collect()
+        gone.into_iter()
+            .map(|e: (id, id, id, MutVoidPtr)| e.2)
+            .collect()
     });
     for key_path in gone {
         release(env, key_path);
@@ -248,7 +291,10 @@ fn set_item(env: &mut Environment, player: id, item: id) {
     if item != nil {
         retain(env, item);
     }
-    let old = std::mem::replace(&mut env.objc.borrow_mut::<AVPlayerHostObject>(player).item, item);
+    let old = std::mem::replace(
+        &mut env.objc.borrow_mut::<AVPlayerHostObject>(player).item,
+        item,
+    );
     if old != nil {
         release(env, old);
     }

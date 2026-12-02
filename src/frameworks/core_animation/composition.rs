@@ -515,8 +515,16 @@ unsafe fn composite_layer_recursive(
                     gles.BindTexture(gles11::TEXTURE_2D, t);
                     let img = cg_image::borrow_image(&env.objc, image);
                     upload_rgba8_pixels(gles.as_mut(), img.pixels(), img.dimensions());
-                    gles.TexParameteri(gles11::TEXTURE_2D, gles11::TEXTURE_WRAP_S, gles11::REPEAT as _);
-                    gles.TexParameteri(gles11::TEXTURE_2D, gles11::TEXTURE_WRAP_T, gles11::REPEAT as _);
+                    gles.TexParameteri(
+                        gles11::TEXTURE_2D,
+                        gles11::TEXTURE_WRAP_S,
+                        gles11::REPEAT as _,
+                    );
+                    gles.TexParameteri(
+                        gles11::TEXTURE_2D,
+                        gles11::TEXTURE_WRAP_T,
+                        gles11::REPEAT as _,
+                    );
                     state.pattern_textures.insert(image, t);
                     t
                 }

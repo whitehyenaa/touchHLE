@@ -1,0 +1,58 @@
+name: Build macOS (fork)
+
+# Builds this repository's own code (touchHLE_release.yml clones upstream
+# touchHLE instead). Produces a .dmg artifact for Intel Macs, which also runs
+# on Apple Silicon via Rosetta, same as upstream's macOS builds.
+
+on:
+  push:
+    branches: [ "ios6-car-escape" ]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+      - name: Install Boost
+        run: brew install boost
+      - name: Try to get cached copy of cmake
+        id: cache-cmake
+        uses: actions/cache@v4
+        with:
+          path: vendor/cmake
+          key: cmake_3_31_6_macos
+      - if: ${{ steps.cache-cmake.outputs.cache-hit != 'true' }}
+        name: Download and extract CMake
+        run: |
+          curl -L -O "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-macos-universal.tar.gz"
+          tar xzf "cmake-3.31.6-macos-universal.tar.gz" -C vendor
+          mv "vendor/cmake-3.31.6-macos-universal/CMake.app/Contents/" vendor/cmake
+          rm -rf vendor/cmake-3.31.6-macos-universal
+      - name: Install x86_64 toolchain
+        run: rustup target add x86_64-apple-darwin
+      - name: Unit tests
+        run: cargo test --target x86_64-apple-darwin --release --lib
+        env:
+          CMAKE: ${{ github.workspace }}/vendor/cmake/bin/cmake
+      - name: Build
+        run: cargo build --target x86_64-apple-darwin --release
+        env:
+          CMAKE: ${{ github.workspace }}/vendor/cmake/bin/cmake
+      - name: Create .app bundle and .dmg
+        run: |
+          cd dev-scripts
+          ./make-macos-bundle.sh ../target/x86_64-apple-darwin/release/touchHLE "`cargo run --package touchHLE_version`" "`cargo run --package touchHLE_version -- --branding`"
+          mkdir touchHLE-dmg-src && mv *.app touchHLE-dmg-src/
+          hdiutil create -volname touchHLE -srcfolder touchHLE-dmg-src touchHLE.dmg
+          mv touchHLE.dmg ..
+      - uses: actions/upload-artifact@v4
+        with:
+          name: touchHLE_macOS_x86_64
+          path: touchHLE.dmg

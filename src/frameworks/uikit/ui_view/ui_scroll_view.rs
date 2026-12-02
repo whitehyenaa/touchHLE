@@ -9,8 +9,8 @@ pub mod ui_text_view;
 use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::NSInteger;
 use crate::objc::{
-    id, impl_HostObject_with_superclass, msg, nil, objc_classes, todo_objc_setter, ClassExports,
-    NSZonePtr, SEL,
+    id, impl_HostObject_with_superclass, msg, msg_send, nil, objc_classes, todo_objc_setter,
+    ClassExports, NSZonePtr, SEL,
 };
 
 type UIScrollViewIndicatorStyle = NSInteger;
@@ -20,6 +20,7 @@ pub struct UIScrollViewHostObject {
     /// UIScrollViewDelegate, weak reference
     delegate: id,
     scroll_enabled: bool,
+    paging_enabled: bool,
     content_offset: CGPoint,
     content_size: CGSize,
 }
@@ -30,6 +31,7 @@ impl Default for UIScrollViewHostObject {
             superclass: Default::default(),
             delegate: nil,
             scroll_enabled: true,
+            paging_enabled: false,
             content_offset: CGPoint { x: 0.0, y: 0.0 },
             content_size: CGSize {
                 width: 0.0,
@@ -93,7 +95,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())setPagingEnabled:(bool)enabled {
-    todo_objc_setter!(this, enabled);
+    env.objc.borrow_mut::<UIScrollViewHostObject>(this).paging_enabled = enabled;
+}
+- (bool)isPagingEnabled {
+    env.objc.borrow::<UIScrollViewHostObject>(this).paging_enabled
 }
 
 - (())setShowsHorizontalScrollIndicator:(bool)value {
@@ -112,12 +117,21 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.borrow::<UIScrollViewHostObject>(this).content_offset
 }
 - (())setContentOffset:(CGPoint)offset {
-    env.objc.borrow_mut::<UIScrollViewHostObject>(this).content_offset = offset;
+    let old = std::mem::replace(
+        &mut env.objc.borrow_mut::<UIScrollViewHostObject>(this).content_offset,
+        offset,
+    );
     // Bounds origin should be equals to the content offset
     let mut bounds: CGRect = msg![env; this bounds];
     bounds.origin = offset;
     () = msg![env; this setBounds:bounds];
     () = msg![env; this setNeedsDisplay];
+    // Like iOS, any offset change (including programmatic ones, e.g. a
+    // level-select arrow button) reaches the delegate, which typically
+    // updates a page control from it.
+    if old != offset {
+        notify_delegate(env, this, "scrollViewDidScroll:");
+    }
 }
 
 // ponytail: "animated" scrolls jump instantly.
@@ -194,18 +208,48 @@ pub const CLASSES: ClassExports = objc_classes! {
     log_dbg!("content offset: old {:?}, new {:?}", offset, new_content_offset);
     if new_content_offset != offset {
         () = msg![env; this setContentOffset:new_content_offset];
-
-        let delegate: id = msg![env; this delegate];
-        let sel: SEL = env
-            .objc
-            .register_host_selector("scrollViewDidScroll:".to_string(), &mut env.mem);
-        let responds: bool = msg![env; delegate respondsToSelector:sel];
-        if responds {
-            () = msg![env; delegate scrollViewDidScroll:this];
-        }
     }
+}
+
+// ponytail: paging snaps to the nearest page on release, no deceleration or
+// fling velocity.
+- (())touchesEnded:(id)_touches // NSSet* of UITouch*
+         withEvent:(id)_event { // UIEvent*
+    let host = env.objc.borrow::<UIScrollViewHostObject>(this);
+    if !host.paging_enabled || !host.scroll_enabled {
+        return;
+    }
+    let (offset, content_size) = (host.content_offset, host.content_size);
+    let bounds: CGRect = msg![env; this bounds];
+    let snap = |off: CGFloat, page: CGFloat, content: CGFloat| {
+        if page <= 0.0 {
+            return off;
+        }
+        ((off / page).round() * page).min(content - page).max(0.0)
+    };
+    let new_offset = CGPoint {
+        x: snap(offset.x, bounds.size.width, content_size.width),
+        y: snap(offset.y, bounds.size.height, content_size.height),
+    };
+    () = msg![env; this setContentOffset:new_offset];
+    notify_delegate(env, this, "scrollViewDidEndDecelerating:");
 }
 
 @end
 
 };
+
+/// Sends `sel_name` (taking the scroll view) to the delegate if it implements it.
+fn notify_delegate(env: &mut crate::Environment, this: id, sel_name: &str) {
+    let delegate: id = msg![env; this delegate];
+    if delegate == nil {
+        return;
+    }
+    let sel: SEL = env
+        .objc
+        .register_host_selector(sel_name.to_string(), &mut env.mem);
+    let responds: bool = msg![env; delegate respondsToSelector:sel];
+    if responds {
+        () = msg_send(env, (delegate, sel, this));
+    }
+}

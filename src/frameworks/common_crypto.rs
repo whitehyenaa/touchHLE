@@ -41,8 +41,11 @@ fn sboxes() -> ([u8; 256], [u8; 256]) {
     let mut inv = [0u8; 256];
     for i in 0..256u16 {
         // Multiplicative inverse by brute force (256*256, done once per call).
-        let x = (1..256u16).find(|&y| gmul(i as u8, y as u8) == 1).unwrap_or(0) as u8;
-        let s = x ^ x.rotate_left(1) ^ x.rotate_left(2) ^ x.rotate_left(3) ^ x.rotate_left(4) ^ 0x63;
+        let x = (1..256u16)
+            .find(|&y| gmul(i as u8, y as u8) == 1)
+            .unwrap_or(0) as u8;
+        let s =
+            x ^ x.rotate_left(1) ^ x.rotate_left(2) ^ x.rotate_left(3) ^ x.rotate_left(4) ^ 0x63;
         sbox[i as usize] = s;
         inv[s as usize] = i as u8;
     }
@@ -68,13 +71,23 @@ impl Aes {
         for i in nk..4 * (rounds + 1) {
             let mut t = w[i - 1];
             if i % nk == 0 {
-                t = [sbox[t[1] as usize] ^ rcon, sbox[t[2] as usize], sbox[t[3] as usize], sbox[t[0] as usize]];
+                t = [
+                    sbox[t[1] as usize] ^ rcon,
+                    sbox[t[2] as usize],
+                    sbox[t[3] as usize],
+                    sbox[t[0] as usize],
+                ];
                 rcon = xtime(rcon);
             } else if nk > 6 && i % nk == 4 {
                 t = t.map(|b| sbox[b as usize]);
             }
             let prev = w[i - nk];
-            w.push([prev[0] ^ t[0], prev[1] ^ t[1], prev[2] ^ t[2], prev[3] ^ t[3]]);
+            w.push([
+                prev[0] ^ t[0],
+                prev[1] ^ t[1],
+                prev[2] ^ t[2],
+                prev[3] ^ t[3],
+            ]);
         }
         let round_keys = w
             .chunks(4)
@@ -86,7 +99,11 @@ impl Aes {
                 k
             })
             .collect();
-        Some(Aes { sbox, inv, round_keys })
+        Some(Aes {
+            sbox,
+            inv,
+            round_keys,
+        })
     }
 
     fn add_key(s: &mut [u8; 16], k: &[u8; 16]) {
@@ -107,7 +124,10 @@ impl Aes {
                 for c in 0..4 {
                     let a = [t[4 * c], t[4 * c + 1], t[4 * c + 2], t[4 * c + 3]];
                     for row in 0..4 {
-                        t[4 * c + row] = gmul(a[row], 2) ^ gmul(a[(row + 1) % 4], 3) ^ a[(row + 2) % 4] ^ a[(row + 3) % 4];
+                        t[4 * c + row] = gmul(a[row], 2)
+                            ^ gmul(a[(row + 1) % 4], 3)
+                            ^ a[(row + 2) % 4]
+                            ^ a[(row + 3) % 4];
                     }
                 }
             }
@@ -144,7 +164,13 @@ impl Aes {
 }
 
 /// Pure AES ECB/CBC with optional PKCS7. Returns the output or a CC status.
-fn crypt(encrypt: bool, options: u32, key: &[u8], iv: Option<[u8; 16]>, input: &[u8]) -> Result<Vec<u8>, i32> {
+fn crypt(
+    encrypt: bool,
+    options: u32,
+    key: &[u8],
+    iv: Option<[u8; 16]>,
+    input: &[u8],
+) -> Result<Vec<u8>, i32> {
     let aes = Aes::new(key).ok_or(K_CC_PARAM_ERROR)?;
     let pkcs7 = options & K_CC_OPTION_PKCS7 != 0;
     let ecb = options & K_CC_OPTION_ECB != 0;
@@ -177,7 +203,11 @@ fn crypt(encrypt: bool, options: u32, key: &[u8], iv: Option<[u8; 16]>, input: &
     }
     if !encrypt && pkcs7 {
         let pad = *data.last().ok_or(K_CC_DECODE_ERROR)? as usize;
-        if pad == 0 || pad > 16 || pad > data.len() || !data[data.len() - pad..].iter().all(|&b| b as usize == pad) {
+        if pad == 0
+            || pad > 16
+            || pad > data.len()
+            || !data[data.len() - pad..].iter().all(|&b| b as usize == pad)
+        {
             return Err(K_CC_DECODE_ERROR);
         }
         data.truncate(data.len() - pad);
@@ -206,9 +236,20 @@ pub fn CCCrypt(env: &mut Environment) -> i32 {
         log!("CCCrypt: unsupported algorithm {alg}");
         return K_CC_UNIMPLEMENTED;
     }
-    let key = env.mem.bytes_at(ConstPtr::<u8>::from_bits(key), key_len).to_vec();
-    let iv = (iv != 0).then(|| env.mem.bytes_at(ConstPtr::<u8>::from_bits(iv), 16).try_into().unwrap());
-    let input = env.mem.bytes_at(ConstPtr::<u8>::from_bits(data_in), data_in_len).to_vec();
+    let key = env
+        .mem
+        .bytes_at(ConstPtr::<u8>::from_bits(key), key_len)
+        .to_vec();
+    let iv = (iv != 0).then(|| {
+        env.mem
+            .bytes_at(ConstPtr::<u8>::from_bits(iv), 16)
+            .try_into()
+            .unwrap()
+    });
+    let input = env
+        .mem
+        .bytes_at(ConstPtr::<u8>::from_bits(data_in), data_in_len)
+        .to_vec();
     let out = match crypt(op == 0, options, &key, iv, &input) {
         Ok(out) => out,
         Err(status) => return status,
@@ -220,7 +261,9 @@ pub fn CCCrypt(env: &mut Environment) -> i32 {
     if out.len() as u32 > data_out_avail {
         return K_CC_BUFFER_TOO_SMALL;
     }
-    env.mem.bytes_at_mut(MutPtr::<u8>::from_bits(data_out), out.len() as GuestUSize).copy_from_slice(&out);
+    env.mem
+        .bytes_at_mut(MutPtr::<u8>::from_bits(data_out), out.len() as GuestUSize)
+        .copy_from_slice(&out);
     K_CC_SUCCESS
 }
 
@@ -229,20 +272,35 @@ mod tests {
     use super::*;
 
     fn hex(s: &str) -> Vec<u8> {
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     #[test]
     fn fips197_vectors() {
         let pt = hex("00112233445566778899aabbccddeeff");
         for (key, ct) in [
-            ("000102030405060708090a0b0c0d0e0f", "69c4e0d86a7b0430d8cdb78070b4c55a"),
-            ("000102030405060708090a0b0c0d0e0f1011121314151617", "dda97ca4864cdfe06eaf70a0ec0d7191"),
-            ("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "8ea2b7ca516745bfeafc49904b496089"),
+            (
+                "000102030405060708090a0b0c0d0e0f",
+                "69c4e0d86a7b0430d8cdb78070b4c55a",
+            ),
+            (
+                "000102030405060708090a0b0c0d0e0f1011121314151617",
+                "dda97ca4864cdfe06eaf70a0ec0d7191",
+            ),
+            (
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                "8ea2b7ca516745bfeafc49904b496089",
+            ),
         ] {
             let out = crypt(true, K_CC_OPTION_ECB, &hex(key), None, &pt).unwrap();
             assert_eq!(out, hex(ct));
-            assert_eq!(crypt(false, K_CC_OPTION_ECB, &hex(key), None, &out).unwrap(), pt);
+            assert_eq!(
+                crypt(false, K_CC_OPTION_ECB, &hex(key), None, &out).unwrap(),
+                pt
+            );
         }
     }
 
@@ -252,6 +310,9 @@ mod tests {
         let msg = b"level=11;coins=250";
         let ct = crypt(true, K_CC_OPTION_PKCS7, &key, None, msg).unwrap();
         assert_eq!(ct.len(), 32);
-        assert_eq!(crypt(false, K_CC_OPTION_PKCS7, &key, None, &ct).unwrap(), msg);
+        assert_eq!(
+            crypt(false, K_CC_OPTION_PKCS7, &key, None, &ct).unwrap(),
+            msg
+        );
     }
 }

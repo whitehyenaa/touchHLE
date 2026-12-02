@@ -351,16 +351,29 @@ pub(crate) fn objc_msgSend(env: &mut Environment, receiver: id, selector: SEL) {
     });
     let traced = trace.as_ref().is_some_and(|(lo, hi, sels)| {
         let lr = env.cpu.regs()[crate::cpu::Cpu::LR] & !1;
-        *lo <= lr && lr < *hi && (sels.is_empty() || {
-            let name = selector.as_str(&env.mem);
-            sels.iter().any(|s| name.contains(s.as_str()))
-        })
+        *lo <= lr
+            && lr < *hi
+            && (sels.is_empty() || {
+                let name = selector.as_str(&env.mem);
+                sels.iter().any(|s| name.contains(s.as_str()))
+            })
     });
     let lr = env.cpu.regs()[crate::cpu::Cpu::LR] & !1;
     if traced {
-        let class = if receiver == nil { nil } else { super::ObjC::read_isa(receiver, &env.mem) };
-        let class_name = if class == nil { "nil".to_string() } else { env.objc.get_class_name(class).to_string() };
-        log!("msg lr={lr:#x} [{receiver:?} ({class_name}) {}]", selector.as_str(&env.mem));
+        let class = if receiver == nil {
+            nil
+        } else {
+            super::ObjC::read_isa(receiver, &env.mem)
+        };
+        let class_name = if class == nil {
+            "nil".to_string()
+        } else {
+            env.objc.get_class_name(class).to_string()
+        };
+        log!(
+            "msg lr={lr:#x} [{receiver:?} ({class_name}) {}]",
+            selector.as_str(&env.mem)
+        );
         // Show an object argument (r2) when it's a string or number.
         // Registers are saved/restored: the nested message clobbers them.
         let saved = *env.cpu.regs();
@@ -373,7 +386,8 @@ pub(crate) fn objc_msgSend(env: &mut Environment, receiver: id, selector: SEL) {
         if printable {
             let desc: id = msg![env; arg description];
             if desc != nil {
-                let s = crate::frameworks::foundation::ns_string::to_rust_string(env, desc).to_string();
+                let s =
+                    crate::frameworks::foundation::ns_string::to_rust_string(env, desc).to_string();
                 log!("  arg2={}", s.chars().take(80).collect::<String>());
             }
         }

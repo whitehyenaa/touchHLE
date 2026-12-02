@@ -454,7 +454,11 @@ impl CGBitmapContextDrawer<'_> {
     pub fn scale(&self) -> CGFloat {
         let t = &self.transform;
         let s = (t.a * t.d - t.b * t.c).abs().sqrt();
-        if s.is_finite() && s > 1.01 { s } else { 1.0 }
+        if s.is_finite() && s > 1.01 {
+            s
+        } else {
+            1.0
+        }
     }
 
     pub fn rgb_fill_color(&self) -> (CGFloat, CGFloat, CGFloat, CGFloat) {

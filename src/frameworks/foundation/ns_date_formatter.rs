@@ -11,7 +11,10 @@
 
 use crate::frameworks::core_foundation::time::CFAbsoluteTimeGetGregorianDate;
 use crate::frameworks::foundation::{ns_string, NSTimeInterval, NSUInteger};
-use crate::objc::{autorelease, id, msg, msg_class, nil, objc_classes, release, ClassExports, HostObject, NSZonePtr};
+use crate::objc::{
+    autorelease, id, msg, msg_class, nil, objc_classes, release, ClassExports, HostObject,
+    NSZonePtr,
+};
 
 struct NSDateFormatterHostObject {
     date_format: Option<id>,
@@ -19,10 +22,28 @@ struct NSDateFormatterHostObject {
 impl HostObject for NSDateFormatterHostObject {}
 
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
-const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const WEEKDAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
 
 enum Token {
     Field(char, usize),
@@ -133,10 +154,15 @@ fn parse_parts(pattern: &str, text: &str) -> Option<(i64, i64, i64, i64, i64, i6
                     continue;
                 }
                 if matches!(c, 'M' | 'L' | 'E') && n >= 3 {
-                    let names: Vec<&str> = if c == 'E' { WEEKDAYS.to_vec() } else { MONTHS.to_vec() };
+                    let names: Vec<&str> = if c == 'E' {
+                        WEEKDAYS.to_vec()
+                    } else {
+                        MONTHS.to_vec()
+                    };
                     let idx = names.iter().position(|full| {
                         let name = if n == 3 { &full[..3] } else { full };
-                        rest.get(..name.len()).is_some_and(|r| r.eq_ignore_ascii_case(name))
+                        rest.get(..name.len())
+                            .is_some_and(|r| r.eq_ignore_ascii_case(name))
                     })?;
                     rest = &rest[if n == 3 { 3 } else { names[idx].len() }..];
                     if c != 'E' {
@@ -146,13 +172,19 @@ fn parse_parts(pattern: &str, text: &str) -> Option<(i64, i64, i64, i64, i64, i6
                 }
                 if matches!(c, 'Z' | 'z' | 'X' | 'x') {
                     // ponytail: zones are accepted but ignored (all UTC).
-                    let len = rest.find(|ch: char| ch.is_whitespace()).unwrap_or(rest.len());
+                    let len = rest
+                        .find(|ch: char| ch.is_whitespace())
+                        .unwrap_or(rest.len());
                     rest = &rest[len..];
                     continue;
                 }
                 // Fixed-width when the pattern says so, greedy digits otherwise.
                 let max = if n >= 2 { n } else { usize::MAX };
-                let len = rest.chars().take(max).take_while(|ch| ch.is_ascii_digit()).count();
+                let len = rest
+                    .chars()
+                    .take(max)
+                    .take_while(|ch| ch.is_ascii_digit())
+                    .count();
                 let v: i64 = rest[..len].parse().ok()?;
                 rest = &rest[len..];
                 match c {
@@ -262,7 +294,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 };
 
 fn pattern_of(env: &mut crate::Environment, this: id) -> String {
-    match env.objc.borrow::<NSDateFormatterHostObject>(this).date_format {
+    match env
+        .objc
+        .borrow::<NSDateFormatterHostObject>(this)
+        .date_format
+    {
         Some(f) => ns_string::to_rust_string(env, f).to_string(),
         None => "yyyy-MM-dd HH:mm:ss".to_string(),
     }
@@ -275,14 +311,32 @@ mod tests {
     #[test]
     fn formats_and_parses_common_patterns() {
         let p = (2013, 3, 5, 14, 7, 9, 0.25, 2);
-        assert_eq!(format_parts("yyyy-MM-dd HH:mm:ss", p), "2013-03-05 14:07:09");
+        assert_eq!(
+            format_parts("yyyy-MM-dd HH:mm:ss", p),
+            "2013-03-05 14:07:09"
+        );
         assert_eq!(format_parts("y/M/d", p), "2013/3/5");
-        assert_eq!(format_parts("EEE, dd MMM yyyy hh:mm a 'GMT'", p), "Tue, 05 Mar 2013 02:07 PM GMT");
-        assert_eq!(format_parts("yyyyMMdd'T'HHmmss.SSS", p), "20130305T140709.250");
+        assert_eq!(
+            format_parts("EEE, dd MMM yyyy hh:mm a 'GMT'", p),
+            "Tue, 05 Mar 2013 02:07 PM GMT"
+        );
+        assert_eq!(
+            format_parts("yyyyMMdd'T'HHmmss.SSS", p),
+            "20130305T140709.250"
+        );
         assert_eq!(format_parts("'it''s' yy", p), "it's 13");
-        assert_eq!(parse_parts("yyyy-MM-dd HH:mm:ss", "2013-03-05 14:07:09"), Some((2013, 3, 5, 14, 7, 9)));
-        assert_eq!(parse_parts("yyyyMMdd", "20130305"), Some((2013, 3, 5, 0, 0, 0)));
-        assert_eq!(parse_parts("EEE, dd MMM yyyy hh:mm a", "Tue, 05 Mar 2013 02:07 PM"), Some((2013, 3, 5, 14, 7, 0)));
+        assert_eq!(
+            parse_parts("yyyy-MM-dd HH:mm:ss", "2013-03-05 14:07:09"),
+            Some((2013, 3, 5, 14, 7, 9))
+        );
+        assert_eq!(
+            parse_parts("yyyyMMdd", "20130305"),
+            Some((2013, 3, 5, 0, 0, 0))
+        );
+        assert_eq!(
+            parse_parts("EEE, dd MMM yyyy hh:mm a", "Tue, 05 Mar 2013 02:07 PM"),
+            Some((2013, 3, 5, 14, 7, 0))
+        );
         assert_eq!(parse_parts("yyyy-MM-dd", "nonsense"), None);
     }
 }

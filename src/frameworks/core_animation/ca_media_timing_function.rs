@@ -61,7 +61,11 @@ impl CAMediaTimingFunctionHostObject {
         // Out-of-range or NaN input (e.g. a zero-duration animation) used to
         // loop forever and freeze the app; clamp it and bound the search
         // (bisection reaches f32 precision well within 64 steps).
-        let input = if input.is_nan() { 1.0 } else { input.clamp(0.0, 1.0) };
+        let input = if input.is_nan() {
+            1.0
+        } else {
+            input.clamp(0.0, 1.0)
+        };
         let mut lower = 0.0;
         let mut upper = 1.0;
         let mut t = 0.5;
@@ -164,7 +168,10 @@ mod tests {
         };
         for input in [f32::NAN, -0.5, 1.5, f32::INFINITY, 0.999_999_9] {
             let y = ease.solve_for_input(input);
-            assert!(y.is_finite() && (-0.01..=1.01).contains(&y), "{input} -> {y}");
+            assert!(
+                y.is_finite() && (-0.01..=1.01).contains(&y),
+                "{input} -> {y}"
+            );
         }
         assert!((ease.solve_for_input(1.5) - 1.0).abs() < 0.001);
     }

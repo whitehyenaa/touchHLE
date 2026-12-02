@@ -233,7 +233,11 @@ pub fn percent_unescape(s: &str, keep: &str) -> Option<String> {
 }
 
 fn cf_str_or_empty(env: &mut Environment, s: CFStringRef) -> String {
-    if s.is_null() { String::new() } else { to_rust_string(env, s).to_string() }
+    if s.is_null() {
+        String::new()
+    } else {
+        to_rust_string(env, s).to_string()
+    }
 }
 
 fn CFURLCreateStringByAddingPercentEscapes(
@@ -277,7 +281,12 @@ fn CFURLCreateStringByReplacingPercentEscapesUsingEncoding(
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFURLCreateStringByAddingPercentEscapes(_, _, _, _, _)),
     export_c_func!(CFURLCreateStringByReplacingPercentEscapes(_, _, _)),
-    export_c_func!(CFURLCreateStringByReplacingPercentEscapesUsingEncoding(_, _, _, _)),
+    export_c_func!(CFURLCreateStringByReplacingPercentEscapesUsingEncoding(
+        _,
+        _,
+        _,
+        _
+    )),
     export_c_func!(CFURLGetFileSystemRepresentation(_, _, _, _)),
     export_c_func!(CFURLCreateFromFileSystemRepresentation(_, _, _, _)),
     export_c_func!(CFURLCreateWithBytes(_, _, _, _, _)),
@@ -297,9 +306,18 @@ mod tests {
     #[test]
     fn percent_escapes_round_trip() {
         // Typical OAuth-style call: also escape reserved delimiters.
-        assert_eq!(percent_escape("a b&c=é", "", "!*'();:@&=+$,/?%#[]"), "a%20b%26c%3D%C3%A9");
-        assert_eq!(percent_escape("http://x.com/a b", "", ""), "http://x.com/a%20b");
-        assert_eq!(percent_unescape("a%20b%26c%3D%C3%A9", "").as_deref(), Some("a b&c=é"));
+        assert_eq!(
+            percent_escape("a b&c=é", "", "!*'();:@&=+$,/?%#[]"),
+            "a%20b%26c%3D%C3%A9"
+        );
+        assert_eq!(
+            percent_escape("http://x.com/a b", "", ""),
+            "http://x.com/a%20b"
+        );
+        assert_eq!(
+            percent_unescape("a%20b%26c%3D%C3%A9", "").as_deref(),
+            Some("a b&c=é")
+        );
         assert_eq!(percent_unescape("a%2Fb", "/").as_deref(), Some("a%2Fb"));
         assert_eq!(percent_unescape("bad%zz", ""), None);
     }

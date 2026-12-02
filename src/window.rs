@@ -319,6 +319,16 @@ impl Window {
                 .build()
                 .unwrap();
             window
+        } else if let Some((width, height)) = options.window_size {
+            let mut builder = video_ctx.window(title, width, height);
+            builder.position_centered().opengl();
+            // A window as big as the screen wouldn't fit with its title bar,
+            // so drop the border then (e.g. 1920x1080 on a 1080p display).
+            let (screen_w, screen_h) = video_ctx.display_bounds(0).unwrap().size();
+            if width >= screen_w || height >= screen_h {
+                builder.borderless();
+            }
+            builder.build().unwrap()
         } else {
             let (width, height) =
                 size_for_orientation(device_family, device_orientation, scale_hack);
@@ -376,7 +386,9 @@ impl Window {
             max_height,
             #[cfg(target_os = "macos")]
             viewport_y_offset: 0,
-            fullscreen,
+            // A fixed window size is letterboxed and never resized, same as
+            // fullscreen.
+            fullscreen: fullscreen || options.window_size.is_some(),
             scale_hack,
             internal_gl_ins: None,
             splash_image: launch_image,

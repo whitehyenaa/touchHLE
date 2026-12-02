@@ -201,8 +201,12 @@ fn nib_number(v: &ValueVariant) -> f64 {
 /// Xcode), 7 = f64 (newer Xcode, even for 32-bit targets).
 fn nib_floats<const N: usize>(data: &[u8]) -> [f32; N] {
     match data[0] {
-        6 => std::array::from_fn(|i| f32::from_le_bytes(data[1 + i * 4..5 + i * 4].try_into().unwrap())),
-        7 => std::array::from_fn(|i| f64::from_le_bytes(data[1 + i * 8..9 + i * 8].try_into().unwrap()) as f32),
+        6 => std::array::from_fn(|i| {
+            f32::from_le_bytes(data[1 + i * 4..5 + i * 4].try_into().unwrap())
+        }),
+        7 => std::array::from_fn(|i| {
+            f64::from_le_bytes(data[1 + i * 8..9 + i * 8].try_into().unwrap()) as f32
+        }),
         t => panic!("unknown NIB geometry encoding {t} ({} bytes)", data.len()),
     }
 }

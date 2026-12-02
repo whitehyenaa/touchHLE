@@ -97,7 +97,11 @@ pub fn rasterize(
         let out_row = (h - 1 - row) as usize;
         for pair in crossings.windows(2) {
             winding += pair[0].1;
-            let inside = if even_odd { winding % 2 != 0 } else { winding != 0 };
+            let inside = if even_odd {
+                winding % 2 != 0
+            } else {
+                winding != 0
+            };
             if !inside {
                 continue;
             }
@@ -111,7 +115,10 @@ pub fn rasterize(
     }
     let rect = CGRect {
         origin: CGPoint { x: x0, y: y0 },
-        size: CGSize { width: w as f32 / SCALE, height: h as f32 / SCALE },
+        size: CGSize {
+            width: w as f32 / SCALE,
+            height: h as f32 / SCALE,
+        },
     };
     Some((pixels, w, h, rect))
 }

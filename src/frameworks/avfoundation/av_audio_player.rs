@@ -464,8 +464,13 @@ fn _touchHLE_AVAudioPlayerOutputBufferHelper(
             env.objc
                 .borrow_mut::<AVAudioPlayerHostObject>(av_audio_player)
                 .is_playing = false;
-            let delegate = env.objc.borrow::<AVAudioPlayerHostObject>(av_audio_player).delegate;
-            let sel = env.objc.lookup_selector("audioPlayerDidFinishPlaying:successfully:");
+            let delegate = env
+                .objc
+                .borrow::<AVAudioPlayerHostObject>(av_audio_player)
+                .delegate;
+            let sel = env
+                .objc
+                .lookup_selector("audioPlayerDidFinishPlaying:successfully:");
             if let Some(sel) = sel {
                 if delegate != nil && msg![env; delegate respondsToSelector:sel] {
                     () = msg![env; delegate audioPlayerDidFinishPlaying:av_audio_player successfully:true];

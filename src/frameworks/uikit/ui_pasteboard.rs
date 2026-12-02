@@ -39,14 +39,22 @@ fn named(env: &mut Environment, class: id, name: &str, create: bool) -> id {
     if !create {
         return nil;
     }
-    let pb = env.objc.alloc_object(class, Box::<UIPasteboardHostObject>::default(), &mut env.mem);
+    let pb = env.objc.alloc_object(
+        class,
+        Box::<UIPasteboardHostObject>::default(),
+        &mut env.mem,
+    );
     PASTEBOARDS.with(|p| p.borrow_mut().insert(name.to_string(), pb));
     pb
 }
 
 fn set_item(env: &mut Environment, this: id, ty: String, value: id) {
     retain(env, value);
-    let old = env.objc.borrow_mut::<UIPasteboardHostObject>(this).items.insert(ty, value);
+    let old = env
+        .objc
+        .borrow_mut::<UIPasteboardHostObject>(this)
+        .items
+        .insert(ty, value);
     if let Some(old) = old {
         release(env, old);
     }

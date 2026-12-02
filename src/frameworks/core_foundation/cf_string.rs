@@ -347,11 +347,17 @@ fn CFStringGetFileSystemRepresentation(
     msg![env; string getFileSystemRepresentation:buffer maxLength:max_buflen]
 }
 
-fn CFStringGetFastestEncoding(_env: &mut Environment, _the_string: CFStringRef) -> CFStringEncoding {
+fn CFStringGetFastestEncoding(
+    _env: &mut Environment,
+    _the_string: CFStringRef,
+) -> CFStringEncoding {
     // Our strings are stored as UTF-8 on the host side.
     kCFStringEncodingUTF8
 }
-fn CFStringGetSmallestEncoding(_env: &mut Environment, _the_string: CFStringRef) -> CFStringEncoding {
+fn CFStringGetSmallestEncoding(
+    _env: &mut Environment,
+    _the_string: CFStringRef,
+) -> CFStringEncoding {
     kCFStringEncodingUTF8
 }
 

@@ -87,8 +87,89 @@ pub(super) struct UIViewHostObject {
     clears_context_before_drawing: bool,
     user_interaction_enabled: bool,
     multiple_touch_enabled: bool,
+    autoresizing_mask: NSUInteger,
+    autoresizes_subviews: bool,
 }
 impl HostObject for UIViewHostObject {}
+
+/// One axis of UIViewAutoresizing: `delta` (the superview's size change) is
+/// shared among the flexible margins/size in proportion to their current
+/// lengths, like UIKit. Returns the new (origin, length).
+fn autoresize_axis(
+    origin: CGFloat,
+    length: CGFloat,
+    old_parent: CGFloat,
+    delta: CGFloat,
+    [flex_lo, flex_len, flex_hi]: [bool; 3],
+) -> (CGFloat, CGFloat) {
+    let parts = [origin, length, old_parent - origin - length];
+    let flex = [flex_lo, flex_len, flex_hi];
+    let count = flex.iter().filter(|&&f| f).count();
+    if count == 0 {
+        return (origin, length);
+    }
+    let total: CGFloat = (0..3).filter(|&i| flex[i]).map(|i| parts[i].max(0.0)).sum();
+    let share = |i: usize| -> CGFloat {
+        if !flex[i] {
+            0.0
+        } else if total > 0.0 {
+            delta * parts[i].max(0.0) / total
+        } else {
+            delta / count as CGFloat
+        }
+    };
+    (origin + share(0), (length + share(1)).max(0.0))
+}
+
+/// Apply each subview's autoresizingMask after `this` changed size.
+fn autoresize_subviews(env: &mut Environment, this: id, old_size: CGSize) {
+    let host = env.objc.borrow::<UIViewHostObject>(this);
+    if !host.autoresizes_subviews {
+        return;
+    }
+    let subviews = host.subviews.clone();
+    let layer = host.layer;
+    let new_bounds: CGRect = msg![env; layer bounds];
+    let (dw, dh) = (
+        new_bounds.size.width - old_size.width,
+        new_bounds.size.height - old_size.height,
+    );
+    if dw == 0.0 && dh == 0.0 {
+        return;
+    }
+    for subview in subviews {
+        let mask = env
+            .objc
+            .borrow::<UIViewHostObject>(subview)
+            .autoresizing_mask;
+        if mask == 0 {
+            continue;
+        }
+        let bit = |b: NSUInteger| mask & b != 0;
+        let frame: CGRect = msg![env; subview frame];
+        let (x, width) = autoresize_axis(
+            frame.origin.x,
+            frame.size.width,
+            old_size.width,
+            dw,
+            [bit(1), bit(2), bit(4)],
+        );
+        let (y, height) = autoresize_axis(
+            frame.origin.y,
+            frame.size.height,
+            old_size.height,
+            dh,
+            [bit(8), bit(16), bit(32)],
+        );
+        let new_frame = CGRect {
+            origin: CGPoint { x, y },
+            size: CGSize { width, height },
+        };
+        if new_frame != frame {
+            () = msg![env; subview setFrame:new_frame];
+        }
+    }
+}
 impl Default for UIViewHostObject {
     fn default() -> UIViewHostObject {
         // The Default trait is implemented so subclasses will get the same
@@ -102,6 +183,8 @@ impl Default for UIViewHostObject {
             clears_context_before_drawing: true,
             user_interaction_enabled: true,
             multiple_touch_enabled: false,
+            autoresizing_mask: 0,
+            autoresizes_subviews: true,
         }
     }
 }
@@ -719,6 +802,8 @@ pub const CLASSES: ClassExports = objc_classes! {
         clears_context_before_drawing: _,
         user_interaction_enabled: _,
         multiple_touch_enabled: _,
+        autoresizing_mask: _,
+        autoresizes_subviews: _,
     } = std::mem::take(env.objc.borrow_mut(this));
 
     release(env, layer);
@@ -823,7 +908,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (())setBounds:(CGRect)bounds {
     let layer = env.objc.borrow::<UIViewHostObject>(this).layer;
-    msg![env; layer setBounds:bounds]
+    let old: CGRect = msg![env; layer bounds];
+    () = msg![env; layer setBounds:bounds];
+    autoresize_subviews(env, this, old.size);
 }
 - (CGPoint)center {
     // FIXME: what happens if [layer anchorPoint] isn't (0.5, 0.5)?
@@ -840,7 +927,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (())setFrame:(CGRect)frame {
     let layer = env.objc.borrow::<UIViewHostObject>(this).layer;
-    msg![env; layer setFrame:frame]
+    let old: CGRect = msg![env; layer bounds];
+    () = msg![env; layer setFrame:frame];
+    autoresize_subviews(env, this, old.size);
 }
 - (CGAffineTransform)transform {
     let layer = env.objc.borrow::<UIViewHostObject>(this).layer;
@@ -997,11 +1086,17 @@ pub const CLASSES: ClassExports = objc_classes! {
     nil
 }
 - (())setTintAdjustmentMode:(NSInteger)_mode {}
+- (NSUInteger)autoresizingMask {
+    env.objc.borrow::<UIViewHostObject>(this).autoresizing_mask
+}
 - (())setAutoresizingMask:(NSUInteger)mask {
-    todo_objc_setter!(this, mask);
+    env.objc.borrow_mut::<UIViewHostObject>(this).autoresizing_mask = mask;
+}
+- (bool)autoresizesSubviews {
+    env.objc.borrow::<UIViewHostObject>(this).autoresizes_subviews
 }
 - (())setAutoresizesSubviews:(bool)enabled {
-    todo_objc_setter!(this, enabled);
+    env.objc.borrow_mut::<UIViewHostObject>(this).autoresizes_subviews = enabled;
 }
 
 - (CGSize)sizeThatFits:(CGSize)size {
@@ -1113,3 +1208,32 @@ pub const CLASSES: ClassExports = objc_classes! {
 @end
 
 };
+
+#[cfg(test)]
+mod autoresize_tests {
+    use super::autoresize_axis;
+
+    #[test]
+    fn flexible_width_grows_fixed_margins_keep() {
+        // 10 | 80 | 10 in 100 -> 200: only width flexible.
+        assert_eq!(
+            autoresize_axis(10.0, 80.0, 100.0, 100.0, [false, true, false]),
+            (10.0, 180.0)
+        );
+        // All flexible: proportional (10:80:10).
+        assert_eq!(
+            autoresize_axis(10.0, 80.0, 100.0, 100.0, [true, true, true]),
+            (20.0, 160.0)
+        );
+        // Centered (both margins flexible): stays centered.
+        assert_eq!(
+            autoresize_axis(40.0, 20.0, 100.0, 100.0, [true, false, true]),
+            (90.0, 20.0)
+        );
+        // Nothing flexible: unchanged.
+        assert_eq!(
+            autoresize_axis(40.0, 20.0, 100.0, 100.0, [false, false, false]),
+            (40.0, 20.0)
+        );
+    }
+}

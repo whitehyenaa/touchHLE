@@ -192,16 +192,40 @@ pub(super) fn objc_setProperty(
 }
 
 // iOS 6-era compilers emit these specialised setters (note the argument order).
-pub(super) fn objc_setProperty_nonatomic(env: &mut Environment, this: id, cmd: SEL, value: id, offset: GuestISize) {
+pub(super) fn objc_setProperty_nonatomic(
+    env: &mut Environment,
+    this: id,
+    cmd: SEL,
+    value: id,
+    offset: GuestISize,
+) {
     objc_setProperty(env, this, cmd, offset, value, false, 0)
 }
-pub(super) fn objc_setProperty_nonatomic_copy(env: &mut Environment, this: id, cmd: SEL, value: id, offset: GuestISize) {
+pub(super) fn objc_setProperty_nonatomic_copy(
+    env: &mut Environment,
+    this: id,
+    cmd: SEL,
+    value: id,
+    offset: GuestISize,
+) {
     objc_setProperty(env, this, cmd, offset, value, false, 1)
 }
-pub(super) fn objc_setProperty_atomic(env: &mut Environment, this: id, cmd: SEL, value: id, offset: GuestISize) {
+pub(super) fn objc_setProperty_atomic(
+    env: &mut Environment,
+    this: id,
+    cmd: SEL,
+    value: id,
+    offset: GuestISize,
+) {
     objc_setProperty(env, this, cmd, offset, value, true, 0)
 }
-pub(super) fn objc_setProperty_atomic_copy(env: &mut Environment, this: id, cmd: SEL, value: id, offset: GuestISize) {
+pub(super) fn objc_setProperty_atomic_copy(
+    env: &mut Environment,
+    this: id,
+    cmd: SEL,
+    value: id,
+    offset: GuestISize,
+) {
     objc_setProperty(env, this, cmd, offset, value, true, 1)
 }
 

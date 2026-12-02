@@ -10,8 +10,8 @@
 use crate::frameworks::foundation::ns_run_loop::add_perform_request;
 use crate::libc::dispatch::post_block;
 use crate::objc::{
-    id, msg, msg_class, msg_send, nil, objc_classes, release, retain, ClassExports, HostObject, NSZonePtr,
-    TrivialHostObject, SEL,
+    id, msg, msg_class, msg_send, nil, objc_classes, release, retain, ClassExports, HostObject,
+    NSZonePtr, TrivialHostObject, SEL,
 };
 
 #[derive(Default)]

@@ -478,12 +478,7 @@ fn strtoull(
     }
 }
 
-fn strtoll(
-    env: &mut Environment,
-    str: ConstPtr<u8>,
-    endptr: MutPtr<MutPtr<u8>>,
-    base: i32,
-) -> i64 {
+fn strtoll(env: &mut Environment, str: ConstPtr<u8>, endptr: MutPtr<MutPtr<u8>>, base: i32) -> i64 {
     // Same parse as strtoull, reinterpreted: "-5" -> wrapping_neg(5) -> -5.
     // ponytail: no LLONG_MAX/LLONG_MIN clamping on overflow.
     strtoull(env, str, endptr, base) as i64

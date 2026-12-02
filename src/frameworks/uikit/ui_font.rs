@@ -348,7 +348,10 @@ pub fn draw_font_glyph(
         let (x, y) = raster_glyph.origin();
         let (width, height) = raster_glyph.dimensions();
         CGRect {
-            origin: CGPoint { x: x / scale, y: y / scale },
+            origin: CGPoint {
+                x: x / scale,
+                y: y / scale,
+            },
             size: CGSize {
                 width: width as f32 / scale,
                 height: height as f32 / scale,
@@ -475,7 +478,10 @@ pub fn draw_in_rect(
         host_object.size * s,
         text,
         ((rect.origin.x + origin_x_offset) * s, rect.origin.y * s),
-        Some((rect.size.width * s, convert_line_break_mode(line_break_mode))),
+        Some((
+            rect.size.width * s,
+            convert_line_break_mode(line_break_mode),
+        )),
         alignment,
         |raster_glyph| {
             draw_font_glyph(

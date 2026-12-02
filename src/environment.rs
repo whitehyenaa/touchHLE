@@ -1673,7 +1673,12 @@ impl Environment {
             uptime_ms() - last, self.current_thread, regs[Cpu::PC], regs[Cpu::LR], regs[Cpu::SP], regs[0], regs[1]
         );
         for (i, t) in self.threads.iter().enumerate() {
-            log!("  thread {}: running={} blocked_by={:?}", i, t.is_running(), t.blocked_by);
+            log!(
+                "  thread {}: running={} blocked_by={:?}",
+                i,
+                t.is_running(),
+                t.blocked_by
+            );
         }
     }
 

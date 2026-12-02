@@ -7,17 +7,17 @@
 //! better home yet. Symbol lookup is by name across all host dylibs, so the
 //! dylib these live in doesn't matter.
 
-use crate::dyld::{export_c_func, ConstantExports, FunctionExports, HostConstant, HostDylib};
-use crate::mem::{ConstPtr, ConstVoidPtr, MutVoidPtr};
-use crate::abi::GuestFunction;
-use crate::Environment;
 use super::common_crypto::CCCrypt;
+use super::foundation::ns_string::{from_rust_string, get_static_str, to_rust_string};
+use crate::abi::GuestFunction;
+use crate::dyld::{export_c_func, ConstantExports, FunctionExports, HostConstant, HostDylib};
+use crate::mem::MutPtr;
+use crate::mem::{ConstPtr, ConstVoidPtr, MutVoidPtr};
 use crate::objc::{
     autorelease, id, msg, msg_class, nil, objc_classes, release, retain, ClassExports, HostObject,
     NSZonePtr,
 };
-use crate::mem::MutPtr;
-use super::foundation::ns_string::{from_rust_string, get_static_str, to_rust_string};
+use crate::Environment;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -28,11 +28,17 @@ thread_local! {
     static ASSOCIATED: RefCell<HashMap<(id, u32), (id, bool)>> = RefCell::new(HashMap::new());
 }
 
-fn objc_setAssociatedObject(env: &mut Environment, object: id, key: ConstVoidPtr, value: id, policy: u32) {
+fn objc_setAssociatedObject(
+    env: &mut Environment,
+    object: id,
+    key: ConstVoidPtr,
+    value: id,
+    policy: u32,
+) {
     let owned = policy != 0; // OBJC_ASSOCIATION_ASSIGN = 0
     let value = match policy & 0xff {
         3 if value != nil => msg![env; value copy], // COPY(_NONATOMIC)
-        1 if value != nil => retain(env, value),     // RETAIN(_NONATOMIC)
+        1 if value != nil => retain(env, value),    // RETAIN(_NONATOMIC)
         _ => value,
     };
     let old = ASSOCIATED.with(|a| {
@@ -49,14 +55,22 @@ fn objc_setAssociatedObject(env: &mut Environment, object: id, key: ConstVoidPtr
 }
 
 fn objc_getAssociatedObject(_env: &mut Environment, object: id, key: ConstVoidPtr) -> id {
-    ASSOCIATED.with(|a| a.borrow().get(&(object, key.to_bits())).map_or(nil, |&(v, _)| v))
+    ASSOCIATED.with(|a| {
+        a.borrow()
+            .get(&(object, key.to_bits()))
+            .map_or(nil, |&(v, _)| v)
+    })
 }
 
 fn objc_removeAssociatedObjects(env: &mut Environment, object: id) {
     let owned: Vec<id> = ASSOCIATED.with(|a| {
         let mut a = a.borrow_mut();
         let keys: Vec<_> = a.keys().filter(|k| k.0 == object).copied().collect();
-        keys.into_iter().filter_map(|k| a.remove(&k)).filter(|v| v.1).map(|v| v.0).collect()
+        keys.into_iter()
+            .filter_map(|k| a.remove(&k))
+            .filter(|v| v.1)
+            .map(|v| v.0)
+            .collect()
     });
     for v in owned {
         release(env, v);
@@ -100,10 +114,18 @@ fn cf_null(env: &mut Environment) -> ConstVoidPtr {
     env.mem.alloc_and_write(null).cast().cast_const()
 }
 // AddressBook property IDs (ABPropertyID values from the iOS SDK).
-fn ab_first_name(env: &mut Environment) -> ConstVoidPtr { alloc_words(env, &[0]) }
-fn ab_last_name(env: &mut Environment) -> ConstVoidPtr { alloc_words(env, &[1]) }
-fn ab_organization(env: &mut Environment) -> ConstVoidPtr { alloc_words(env, &[10]) }
-fn ab_phone(env: &mut Environment) -> ConstVoidPtr { alloc_words(env, &[13]) }
+fn ab_first_name(env: &mut Environment) -> ConstVoidPtr {
+    alloc_words(env, &[0])
+}
+fn ab_last_name(env: &mut Environment) -> ConstVoidPtr {
+    alloc_words(env, &[1])
+}
+fn ab_organization(env: &mut Environment) -> ConstVoidPtr {
+    alloc_words(env, &[10])
+}
+fn ab_phone(env: &mut Environment) -> ConstVoidPtr {
+    alloc_words(env, &[13])
+}
 
 fn __stack_chk_fail(_env: &mut Environment) {
     panic!("Guest stack smashing detected (__stack_chk_fail)");
@@ -133,14 +155,30 @@ fn if_nametoindex(_env: &mut Environment, _name: ConstVoidPtr) -> u32 {
 
 // Compiler runtime integer division helpers. Division by zero is undefined
 // behaviour in C; return 0 rather than crash.
-fn __divsi3(_env: &mut Environment, a: i32, b: i32) -> i32 { a.checked_div(b).unwrap_or(0) }
-fn __modsi3(_env: &mut Environment, a: i32, b: i32) -> i32 { a.checked_rem(b).unwrap_or(0) }
-fn __udivsi3(_env: &mut Environment, a: u32, b: u32) -> u32 { a.checked_div(b).unwrap_or(0) }
-fn __umodsi3(_env: &mut Environment, a: u32, b: u32) -> u32 { a.checked_rem(b).unwrap_or(0) }
-fn __divdi3(_env: &mut Environment, a: i64, b: i64) -> i64 { a.checked_div(b).unwrap_or(0) }
-fn __moddi3(_env: &mut Environment, a: i64, b: i64) -> i64 { a.checked_rem(b).unwrap_or(0) }
-fn __udivdi3(_env: &mut Environment, a: u64, b: u64) -> u64 { a.checked_div(b).unwrap_or(0) }
-fn __umoddi3(_env: &mut Environment, a: u64, b: u64) -> u64 { a.checked_rem(b).unwrap_or(0) }
+fn __divsi3(_env: &mut Environment, a: i32, b: i32) -> i32 {
+    a.checked_div(b).unwrap_or(0)
+}
+fn __modsi3(_env: &mut Environment, a: i32, b: i32) -> i32 {
+    a.checked_rem(b).unwrap_or(0)
+}
+fn __udivsi3(_env: &mut Environment, a: u32, b: u32) -> u32 {
+    a.checked_div(b).unwrap_or(0)
+}
+fn __umodsi3(_env: &mut Environment, a: u32, b: u32) -> u32 {
+    a.checked_rem(b).unwrap_or(0)
+}
+fn __divdi3(_env: &mut Environment, a: i64, b: i64) -> i64 {
+    a.checked_div(b).unwrap_or(0)
+}
+fn __moddi3(_env: &mut Environment, a: i64, b: i64) -> i64 {
+    a.checked_rem(b).unwrap_or(0)
+}
+fn __udivdi3(_env: &mut Environment, a: u64, b: u64) -> u64 {
+    a.checked_div(b).unwrap_or(0)
+}
+fn __umoddi3(_env: &mut Environment, a: u64, b: u64) -> u64 {
+    a.checked_rem(b).unwrap_or(0)
+}
 
 fn __fixunsdfdi(_env: &mut Environment, a: f64) -> u64 {
     a as u64
@@ -193,12 +231,32 @@ fn bcopy(env: &mut Environment, src: ConstVoidPtr, dst: MutVoidPtr, len: u32) {
         return;
     }
     let bytes = env.mem.bytes_at(src.cast(), len).to_vec();
-    env.mem.bytes_at_mut(dst.cast(), len).copy_from_slice(&bytes);
+    env.mem
+        .bytes_at_mut(dst.cast(), len)
+        .copy_from_slice(&bytes);
 }
 
-fn __assert_rtn(env: &mut Environment, func: ConstPtr<u8>, file: ConstPtr<u8>, line: i32, expr: ConstPtr<u8>) {
-    let s = |p: ConstPtr<u8>| if p.is_null() { String::new() } else { String::from_utf8_lossy(env.mem.cstr_at(p)).into_owned() };
-    panic!("Guest assertion failed: ({}) in {} at {}:{}", s(expr), s(func), s(file), line);
+fn __assert_rtn(
+    env: &mut Environment,
+    func: ConstPtr<u8>,
+    file: ConstPtr<u8>,
+    line: i32,
+    expr: ConstPtr<u8>,
+) {
+    let s = |p: ConstPtr<u8>| {
+        if p.is_null() {
+            String::new()
+        } else {
+            String::from_utf8_lossy(env.mem.cstr_at(p)).into_owned()
+        }
+    };
+    panic!(
+        "Guest assertion failed: ({}) in {} at {}:{}",
+        s(expr),
+        s(func),
+        s(file),
+        line
+    );
 }
 
 fn abort(_env: &mut Environment) {
@@ -243,13 +301,27 @@ fn CNCopyCurrentNetworkInfo(_env: &mut Environment, _iface: ConstVoidPtr) -> Con
     ConstVoidPtr::null()
 }
 // Reachability callbacks never fire (network is always "offline").
-fn SCNetworkReachabilityScheduleWithRunLoop(_env: &mut Environment, _t: ConstVoidPtr, _rl: ConstVoidPtr, _m: ConstVoidPtr) -> bool {
+fn SCNetworkReachabilityScheduleWithRunLoop(
+    _env: &mut Environment,
+    _t: ConstVoidPtr,
+    _rl: ConstVoidPtr,
+    _m: ConstVoidPtr,
+) -> bool {
     true
 }
-fn SCNetworkReachabilityUnscheduleFromRunLoop(_env: &mut Environment, _t: ConstVoidPtr, _rl: ConstVoidPtr, _m: ConstVoidPtr) -> bool {
+fn SCNetworkReachabilityUnscheduleFromRunLoop(
+    _env: &mut Environment,
+    _t: ConstVoidPtr,
+    _rl: ConstVoidPtr,
+    _m: ConstVoidPtr,
+) -> bool {
     true
 }
-fn SCNetworkReachabilitySetDispatchQueue(_env: &mut Environment, _t: ConstVoidPtr, _q: ConstVoidPtr) -> bool {
+fn SCNetworkReachabilitySetDispatchQueue(
+    _env: &mut Environment,
+    _t: ConstVoidPtr,
+    _q: ConstVoidPtr,
+) -> bool {
     true
 }
 fn SCError(_env: &mut Environment) -> i32 {
@@ -293,15 +365,24 @@ fn CFNotificationCenterGetLocalCenter(env: &mut Environment) -> id {
     msg_class![env; NSNotificationCenter defaultCenter]
 }
 fn CFNotificationCenterAddObserver(
-    _env: &mut Environment, _c: id, _observer: ConstVoidPtr, _cb: GuestFunction,
-    _name: id, _object: ConstVoidPtr, _behavior: i32,
+    _env: &mut Environment,
+    _c: id,
+    _observer: ConstVoidPtr,
+    _cb: GuestFunction,
+    _name: id,
+    _object: ConstVoidPtr,
+    _behavior: i32,
 ) {
     log!("TODO: CFNotificationCenterAddObserver ignored");
 }
 // Certificates/RSA (SDK payload encryption, TLS pinning): every call fails as
 // if the input were invalid, so callers fall back or skip.
 const errSecParam: i32 = -50;
-fn SecCertificateCreateWithData(_env: &mut Environment, _a: ConstVoidPtr, _data: id) -> ConstVoidPtr {
+fn SecCertificateCreateWithData(
+    _env: &mut Environment,
+    _a: ConstVoidPtr,
+    _data: id,
+) -> ConstVoidPtr {
     log!("TODO: SecCertificateCreateWithData -> NULL");
     ConstVoidPtr::null()
 }
@@ -311,7 +392,12 @@ fn SecCertificateCopyData(_env: &mut Environment, _cert: ConstVoidPtr) -> ConstV
 fn SecPolicyCreateBasicX509(_env: &mut Environment) -> ConstVoidPtr {
     ConstVoidPtr::null()
 }
-fn SecTrustCreateWithCertificates(env: &mut Environment, _certs: ConstVoidPtr, _policies: ConstVoidPtr, trust: MutPtr<u32>) -> i32 {
+fn SecTrustCreateWithCertificates(
+    env: &mut Environment,
+    _certs: ConstVoidPtr,
+    _policies: ConstVoidPtr,
+    trust: MutPtr<u32>,
+) -> i32 {
     if !trust.is_null() {
         env.mem.write(trust, 0);
     }
@@ -329,22 +415,45 @@ fn SecTrustCopyPublicKey(_env: &mut Environment, _trust: ConstVoidPtr) -> ConstV
 fn SecTrustGetCertificateCount(_env: &mut Environment, _trust: ConstVoidPtr) -> i32 {
     0
 }
-fn SecTrustGetCertificateAtIndex(_env: &mut Environment, _trust: ConstVoidPtr, _i: i32) -> ConstVoidPtr {
+fn SecTrustGetCertificateAtIndex(
+    _env: &mut Environment,
+    _trust: ConstVoidPtr,
+    _i: i32,
+) -> ConstVoidPtr {
     ConstVoidPtr::null()
 }
 fn SecKeyGetBlockSize(_env: &mut Environment, _key: ConstVoidPtr) -> u32 {
     0
 }
-fn SecKeyEncrypt(_env: &mut Environment, _key: ConstVoidPtr, _pad: u32, _p: ConstVoidPtr, _pl: u32, _c: MutVoidPtr, _cl: MutPtr<u32>) -> i32 {
+fn SecKeyEncrypt(
+    _env: &mut Environment,
+    _key: ConstVoidPtr,
+    _pad: u32,
+    _p: ConstVoidPtr,
+    _pl: u32,
+    _c: MutVoidPtr,
+    _cl: MutPtr<u32>,
+) -> i32 {
     errSecParam
 }
-fn SecKeyDecrypt(_env: &mut Environment, _key: ConstVoidPtr, _pad: u32, _c: ConstVoidPtr, _cl: u32, _p: MutVoidPtr, _pl: MutPtr<u32>) -> i32 {
+fn SecKeyDecrypt(
+    _env: &mut Environment,
+    _key: ConstVoidPtr,
+    _pad: u32,
+    _c: ConstVoidPtr,
+    _cl: u32,
+    _p: MutVoidPtr,
+    _pl: MutPtr<u32>,
+) -> i32 {
     errSecParam
 }
 
 fn objc_exception_throw(env: &mut Environment, exception: id) {
     let desc: id = msg![env; exception description];
-    panic!("Objective-C exception thrown: {}", to_rust_string(env, desc));
+    panic!(
+        "Objective-C exception thrown: {}",
+        to_rust_string(env, desc)
+    );
 }
 fn objc_exception_rethrow(_env: &mut Environment) {
     panic!("Objective-C exception rethrown");
@@ -363,23 +472,47 @@ const CONSTANTS: ConstantExports = &[
     ("___gxx_personality_sj0", HostConstant::NullPtr),
     ("__dispatch_queue_attr_concurrent", HostConstant::NullPtr),
     ("__dispatch_source_type_timer", HostConstant::NullPtr),
-    ("_CATransform3DIdentity", HostConstant::Custom(transform3d_identity)),
+    (
+        "_CATransform3DIdentity",
+        HostConstant::Custom(transform3d_identity),
+    ),
     ("_UIEdgeInsetsZero", HostConstant::Custom(zero_16_bytes)),
     ("_UIWindowLevelNormal", HostConstant::Custom(zero_u32)),
-    ("_UIWindowLevelStatusBar", HostConstant::Custom(window_level_status_bar)),
-    ("_kCFTypeArrayCallBacks", HostConstant::Custom(zero_32_bytes)),
+    (
+        "_UIWindowLevelStatusBar",
+        HostConstant::Custom(window_level_status_bar),
+    ),
+    (
+        "_kCFTypeArrayCallBacks",
+        HostConstant::Custom(zero_32_bytes),
+    ),
     ("_kCFNull", HostConstant::Custom(cf_null)),
-    ("_kCLLocationAccuracyBestForNavigation", HostConstant::Custom(location_accuracy_best_for_navigation)),
-    ("_kABPersonFirstNameProperty", HostConstant::Custom(ab_first_name)),
-    ("_kABPersonLastNameProperty", HostConstant::Custom(ab_last_name)),
-    ("_kABPersonOrganizationProperty", HostConstant::Custom(ab_organization)),
+    (
+        "_kCLLocationAccuracyBestForNavigation",
+        HostConstant::Custom(location_accuracy_best_for_navigation),
+    ),
+    (
+        "_kABPersonFirstNameProperty",
+        HostConstant::Custom(ab_first_name),
+    ),
+    (
+        "_kABPersonLastNameProperty",
+        HostConstant::Custom(ab_last_name),
+    ),
+    (
+        "_kABPersonOrganizationProperty",
+        HostConstant::Custom(ab_organization),
+    ),
     ("_kABPersonPhoneProperty", HostConstant::Custom(ab_phone)),
     // Keychain (Security.framework), with Apple's actual string values.
     ("_kSecClass", HostConstant::NSString("class")),
     ("_kSecClassGenericPassword", HostConstant::NSString("genp")),
     ("_kSecAttrAccessGroup", HostConstant::NSString("agrp")),
     ("_kSecAttrAccessible", HostConstant::NSString("pdmn")),
-    ("_kSecAttrAccessibleAfterFirstUnlock", HostConstant::NSString("ck")),
+    (
+        "_kSecAttrAccessibleAfterFirstUnlock",
+        HostConstant::NSString("ck"),
+    ),
     ("_kSecAttrAccount", HostConstant::NSString("acct")),
     ("_kSecAttrDescription", HostConstant::NSString("desc")),
     ("_kSecAttrGeneric", HostConstant::NSString("gena")),
@@ -388,64 +521,184 @@ const CONSTANTS: ConstantExports = &[
     ("_kSecMatchLimit", HostConstant::NSString("m_Limit")),
     ("_kSecMatchLimitAll", HostConstant::NSString("m_LimitAll")),
     ("_kSecMatchLimitOne", HostConstant::NSString("m_LimitOne")),
-    ("_kSecReturnAttributes", HostConstant::NSString("r_Attributes")),
+    (
+        "_kSecReturnAttributes",
+        HostConstant::NSString("r_Attributes"),
+    ),
     ("_kSecReturnData", HostConstant::NSString("r_Data")),
     ("_kSecValueData", HostConstant::NSString("v_Data")),
     // String constants whose exact value only matters as a dictionary key.
-    ("_ALAssetPropertyDate", HostConstant::NSString("ALAssetPropertyDate")),
-    ("_ALAssetPropertyType", HostConstant::NSString("ALAssetPropertyType")),
-    ("_ALAssetsGroupPropertyName", HostConstant::NSString("ALAssetsGroupPropertyName")),
-    ("_ALAssetTypePhoto", HostConstant::NSString("ALAssetTypePhoto")),
-    ("_AVLayerVideoGravityResizeAspect", HostConstant::NSString("AVLayerVideoGravityResizeAspect")),
+    (
+        "_ALAssetPropertyDate",
+        HostConstant::NSString("ALAssetPropertyDate"),
+    ),
+    (
+        "_ALAssetPropertyType",
+        HostConstant::NSString("ALAssetPropertyType"),
+    ),
+    (
+        "_ALAssetsGroupPropertyName",
+        HostConstant::NSString("ALAssetsGroupPropertyName"),
+    ),
+    (
+        "_ALAssetTypePhoto",
+        HostConstant::NSString("ALAssetTypePhoto"),
+    ),
+    (
+        "_AVLayerVideoGravityResizeAspect",
+        HostConstant::NSString("AVLayerVideoGravityResizeAspect"),
+    ),
     ("_AVMediaTypeVideo", HostConstant::NSString("vide")),
-    ("_AVPlayerItemDidPlayToEndTimeNotification", HostConstant::NSString("AVPlayerItemDidPlayToEndTimeNotification")),
-    ("_CTRadioAccessTechnologyGPRS", HostConstant::NSString("CTRadioAccessTechnologyGPRS")),
+    (
+        "_AVPlayerItemDidPlayToEndTimeNotification",
+        HostConstant::NSString("AVPlayerItemDidPlayToEndTimeNotification"),
+    ),
+    (
+        "_CTRadioAccessTechnologyGPRS",
+        HostConstant::NSString("CTRadioAccessTechnologyGPRS"),
+    ),
     ("_kCAFillRuleEvenOdd", HostConstant::NSString("even-odd")),
-    ("_kCAGravityResizeAspect", HostConstant::NSString("resizeAspect")),
+    (
+        "_kCAGravityResizeAspect",
+        HostConstant::NSString("resizeAspect"),
+    ),
     ("_kCALineCapRound", HostConstant::NSString("round")),
     ("_kCALineJoinRound", HostConstant::NSString("round")),
-    ("_kCFStringTransformToLatin", HostConstant::NSString("Any-Latin")),
-    ("_kCGImagePropertyPixelHeight", HostConstant::NSString("PixelHeight")),
-    ("_kCGImagePropertyPixelWidth", HostConstant::NSString("PixelWidth")),
-    ("_kCGImageSourceCreateThumbnailFromImageAlways", HostConstant::NSString("kCGImageSourceCreateThumbnailFromImageAlways")),
-    ("_kCGImageSourceCreateThumbnailWithTransform", HostConstant::NSString("kCGImageSourceCreateThumbnailWithTransform")),
-    ("_kCGImageSourceThumbnailMaxPixelSize", HostConstant::NSString("kCGImageSourceThumbnailMaxPixelSize")),
+    (
+        "_kCFStringTransformToLatin",
+        HostConstant::NSString("Any-Latin"),
+    ),
+    (
+        "_kCGImagePropertyPixelHeight",
+        HostConstant::NSString("PixelHeight"),
+    ),
+    (
+        "_kCGImagePropertyPixelWidth",
+        HostConstant::NSString("PixelWidth"),
+    ),
+    (
+        "_kCGImageSourceCreateThumbnailFromImageAlways",
+        HostConstant::NSString("kCGImageSourceCreateThumbnailFromImageAlways"),
+    ),
+    (
+        "_kCGImageSourceCreateThumbnailWithTransform",
+        HostConstant::NSString("kCGImageSourceCreateThumbnailWithTransform"),
+    ),
+    (
+        "_kCGImageSourceThumbnailMaxPixelSize",
+        HostConstant::NSString("kCGImageSourceThumbnailMaxPixelSize"),
+    ),
     ("_kCNNetworkInfoKeyBSSID", HostConstant::NSString("BSSID")),
     ("_kCTFontAttributeName", HostConstant::NSString("NSFont")),
-    ("_kCTForegroundColorAttributeName", HostConstant::NSString("CTForegroundColor")),
+    (
+        "_kCTForegroundColorAttributeName",
+        HostConstant::NSString("CTForegroundColor"),
+    ),
     ("_kCTKernAttributeName", HostConstant::NSString("NSKern")),
-    ("_kCTParagraphStyleAttributeName", HostConstant::NSString("NSParagraphStyle")),
-    ("_kCTStrokeWidthAttributeName", HostConstant::NSString("NSStrokeWidth")),
-    ("_kCTUnderlineColorAttributeName", HostConstant::NSString("CTUnderlineColor")),
-    ("_kCTUnderlineStyleAttributeName", HostConstant::NSString("NSUnderline")),
-    ("_NSFileCreationDate", HostConstant::NSString("NSFileCreationDate")),
-    ("_NSFileExtensionHidden", HostConstant::NSString("NSFileExtensionHidden")),
-    ("_NSFileSystemSize", HostConstant::NSString("NSFileSystemSize")),
+    (
+        "_kCTParagraphStyleAttributeName",
+        HostConstant::NSString("NSParagraphStyle"),
+    ),
+    (
+        "_kCTStrokeWidthAttributeName",
+        HostConstant::NSString("NSStrokeWidth"),
+    ),
+    (
+        "_kCTUnderlineColorAttributeName",
+        HostConstant::NSString("CTUnderlineColor"),
+    ),
+    (
+        "_kCTUnderlineStyleAttributeName",
+        HostConstant::NSString("NSUnderline"),
+    ),
+    (
+        "_NSFileCreationDate",
+        HostConstant::NSString("NSFileCreationDate"),
+    ),
+    (
+        "_NSFileExtensionHidden",
+        HostConstant::NSString("NSFileExtensionHidden"),
+    ),
+    (
+        "_NSFileSystemSize",
+        HostConstant::NSString("NSFileSystemSize"),
+    ),
     ("_NSHTTPCookieDomain", HostConstant::NSString("Domain")),
     ("_NSHTTPCookieName", HostConstant::NSString("Name")),
     ("_NSHTTPCookiePath", HostConstant::NSString("Path")),
     ("_NSHTTPCookieValue", HostConstant::NSString("Value")),
     ("_NSHTTPCookieVersion", HostConstant::NSString("Version")),
-    ("_NSKeyValueChangeNotificationIsPriorKey", HostConstant::NSString("notificationIsPrior")),
-    ("_NSUnderlineStyleAttributeName", HostConstant::NSString("NSUnderline")),
+    (
+        "_NSKeyValueChangeNotificationIsPriorKey",
+        HostConstant::NSString("notificationIsPrior"),
+    ),
+    (
+        "_NSUnderlineStyleAttributeName",
+        HostConstant::NSString("NSUnderline"),
+    ),
     ("_NSURLNameKey", HostConstant::NSString("NSURLNameKey")),
-    ("_UIApplicationDidChangeStatusBarOrientationNotification", HostConstant::NSString("UIApplicationDidChangeStatusBarOrientationNotification")),
-    ("_UIApplicationLaunchOptionsSourceApplicationKey", HostConstant::NSString("UIApplicationLaunchOptionsSourceApplicationKey")),
-    ("_UIApplicationLaunchOptionsURLKey", HostConstant::NSString("UIApplicationLaunchOptionsURLKey")),
-    ("_UIApplicationStatusBarFrameUserInfoKey", HostConstant::NSString("UIApplicationStatusBarFrameUserInfoKey")),
-    ("_UIApplicationWillChangeStatusBarFrameNotification", HostConstant::NSString("UIApplicationWillChangeStatusBarFrameNotification")),
-    ("_UIApplicationWillChangeStatusBarOrientationNotification", HostConstant::NSString("UIApplicationWillChangeStatusBarOrientationNotification")),
-    ("_UIImagePickerControllerOriginalImage", HostConstant::NSString("UIImagePickerControllerOriginalImage")),
-    ("_UIKeyboardFrameBeginUserInfoKey", HostConstant::NSString("UIKeyboardFrameBeginUserInfoKey")),
-    ("_UITableViewIndexSearch", HostConstant::NSString("{search}")),
-    ("_UITextAttributeTextColor", HostConstant::NSString("UITextAttributeTextColor")),
-    ("_UITextAttributeTextShadowOffset", HostConstant::NSString("UITextAttributeTextShadowOffset")),
-    ("_UITextViewTextDidChangeNotification", HostConstant::NSString("UITextViewTextDidChangeNotification")),
-    ("_NSUnderlyingErrorKey", HostConstant::NSString("NSUnderlyingError")),
+    (
+        "_UIApplicationDidChangeStatusBarOrientationNotification",
+        HostConstant::NSString("UIApplicationDidChangeStatusBarOrientationNotification"),
+    ),
+    (
+        "_UIApplicationLaunchOptionsSourceApplicationKey",
+        HostConstant::NSString("UIApplicationLaunchOptionsSourceApplicationKey"),
+    ),
+    (
+        "_UIApplicationLaunchOptionsURLKey",
+        HostConstant::NSString("UIApplicationLaunchOptionsURLKey"),
+    ),
+    (
+        "_UIApplicationStatusBarFrameUserInfoKey",
+        HostConstant::NSString("UIApplicationStatusBarFrameUserInfoKey"),
+    ),
+    (
+        "_UIApplicationWillChangeStatusBarFrameNotification",
+        HostConstant::NSString("UIApplicationWillChangeStatusBarFrameNotification"),
+    ),
+    (
+        "_UIApplicationWillChangeStatusBarOrientationNotification",
+        HostConstant::NSString("UIApplicationWillChangeStatusBarOrientationNotification"),
+    ),
+    (
+        "_UIImagePickerControllerOriginalImage",
+        HostConstant::NSString("UIImagePickerControllerOriginalImage"),
+    ),
+    (
+        "_UIKeyboardFrameBeginUserInfoKey",
+        HostConstant::NSString("UIKeyboardFrameBeginUserInfoKey"),
+    ),
+    (
+        "_UITableViewIndexSearch",
+        HostConstant::NSString("{search}"),
+    ),
+    (
+        "_UITextAttributeTextColor",
+        HostConstant::NSString("UITextAttributeTextColor"),
+    ),
+    (
+        "_UITextAttributeTextShadowOffset",
+        HostConstant::NSString("UITextAttributeTextShadowOffset"),
+    ),
+    (
+        "_UITextViewTextDidChangeNotification",
+        HostConstant::NSString("UITextViewTextDidChangeNotification"),
+    ),
+    (
+        "_NSUnderlyingErrorKey",
+        HostConstant::NSString("NSUnderlyingError"),
+    ),
     ("_NSURLErrorKey", HostConstant::NSString("NSURL")),
     ("_NSGregorianCalendar", HostConstant::NSString("gregorian")),
-    ("_AVAudioSessionPortBuiltInSpeaker", HostConstant::NSString("Speaker")),
-    ("_AVAudioSessionPortHeadphones", HostConstant::NSString("Headphones")),
+    (
+        "_AVAudioSessionPortBuiltInSpeaker",
+        HostConstant::NSString("Speaker"),
+    ),
+    (
+        "_AVAudioSessionPortHeadphones",
+        HostConstant::NSString("Headphones"),
+    ),
     (
         "_CTRadioAccessTechnologyDidChangeNotification",
         HostConstant::NSString("kCTRadioAccessTechnologyDidChangeNotification"),
@@ -454,7 +707,10 @@ const CONSTANTS: ConstantExports = &[
         "_UIApplicationDidChangeStatusBarFrameNotification",
         HostConstant::NSString("UIApplicationDidChangeStatusBarFrameNotification"),
     ),
-    ("_SKStoreProductParameterITunesItemIdentifier", HostConstant::NSString("id")),
+    (
+        "_SKStoreProductParameterITunesItemIdentifier",
+        HostConstant::NSString("id"),
+    ),
     (
         "_UITransitionContextFromViewControllerKey",
         HostConstant::NSString("UITransitionContextFromViewControllerKey"),
@@ -465,34 +721,103 @@ const CONSTANTS: ConstantExports = &[
     ),
     // String constants CE1n4 links against; unbound ones read as NULL and
     // crash when used (e.g. the share button reads SLServiceTypeFacebook).
-    ("_SLServiceTypeFacebook", HostConstant::NSString("com.apple.social.facebook")),
-    ("_SLServiceTypeTwitter", HostConstant::NSString("com.apple.social.twitter")),
-    ("_SLServiceTypeSinaWeibo", HostConstant::NSString("com.apple.social.sinaweibo")),
-    ("_NSURLErrorDomain", HostConstant::NSString("NSURLErrorDomain")),
-    ("_NSURLErrorFailingURLErrorKey", HostConstant::NSString("NSErrorFailingURLKey")),
-    ("_NSLocalizedRecoverySuggestionErrorKey", HostConstant::NSString("NSLocalizedRecoverySuggestion")),
-    ("_NSStreamDataWrittenToMemoryStreamKey", HostConstant::NSString("kCFStreamPropertyDataWritten")),
-    ("_NSStreamFileCurrentOffsetKey", HostConstant::NSString("kCFStreamPropertyFileCurrentOffset")),
-    ("_kCFStreamPropertyShouldCloseNativeSocket", HostConstant::NSString("kCFStreamPropertyShouldCloseNativeSocket")),
-    ("_NSURLAuthenticationMethodClientCertificate", HostConstant::NSString("NSURLAuthenticationMethodClientCertificate")),
-    ("_NSURLAuthenticationMethodServerTrust", HostConstant::NSString("NSURLAuthenticationMethodServerTrust")),
-    ("_UIKeyboardFrameEndUserInfoKey", HostConstant::NSString("UIKeyboardFrameEndUserInfoKey")),
-    ("_kCFBundleIdentifierKey", HostConstant::NSString("CFBundleIdentifier")),
-    ("_kUTTagClassFilenameExtension", HostConstant::NSString("public.filename-extension")),
-    ("_kUTTagClassMIMEType", HostConstant::NSString("public.mime-type")),
+    (
+        "_SLServiceTypeFacebook",
+        HostConstant::NSString("com.apple.social.facebook"),
+    ),
+    (
+        "_SLServiceTypeTwitter",
+        HostConstant::NSString("com.apple.social.twitter"),
+    ),
+    (
+        "_SLServiceTypeSinaWeibo",
+        HostConstant::NSString("com.apple.social.sinaweibo"),
+    ),
+    (
+        "_NSURLErrorDomain",
+        HostConstant::NSString("NSURLErrorDomain"),
+    ),
+    (
+        "_NSURLErrorFailingURLErrorKey",
+        HostConstant::NSString("NSErrorFailingURLKey"),
+    ),
+    (
+        "_NSLocalizedRecoverySuggestionErrorKey",
+        HostConstant::NSString("NSLocalizedRecoverySuggestion"),
+    ),
+    (
+        "_NSStreamDataWrittenToMemoryStreamKey",
+        HostConstant::NSString("kCFStreamPropertyDataWritten"),
+    ),
+    (
+        "_NSStreamFileCurrentOffsetKey",
+        HostConstant::NSString("kCFStreamPropertyFileCurrentOffset"),
+    ),
+    (
+        "_kCFStreamPropertyShouldCloseNativeSocket",
+        HostConstant::NSString("kCFStreamPropertyShouldCloseNativeSocket"),
+    ),
+    (
+        "_NSURLAuthenticationMethodClientCertificate",
+        HostConstant::NSString("NSURLAuthenticationMethodClientCertificate"),
+    ),
+    (
+        "_NSURLAuthenticationMethodServerTrust",
+        HostConstant::NSString("NSURLAuthenticationMethodServerTrust"),
+    ),
+    (
+        "_UIKeyboardFrameEndUserInfoKey",
+        HostConstant::NSString("UIKeyboardFrameEndUserInfoKey"),
+    ),
+    (
+        "_kCFBundleIdentifierKey",
+        HostConstant::NSString("CFBundleIdentifier"),
+    ),
+    (
+        "_kUTTagClassFilenameExtension",
+        HostConstant::NSString("public.filename-extension"),
+    ),
+    (
+        "_kUTTagClassMIMEType",
+        HostConstant::NSString("public.mime-type"),
+    ),
     ("_NSLocaleCurrencyCode", HostConstant::NSString("currency")),
-    ("_kSecTrustInfoExtendedValidationKey", HostConstant::NSString("TrustExtendedValidation")),
+    (
+        "_kSecTrustInfoExtendedValidationKey",
+        HostConstant::NSString("TrustExtendedValidation"),
+    ),
     ("_NSKeyValueChangeNewKey", HostConstant::NSString("new")),
     ("_NSFontAttributeName", HostConstant::NSString("NSFont")),
-    ("_NSForegroundColorAttributeName", HostConstant::NSString("NSColor")),
-    ("_NSParagraphStyleAttributeName", HostConstant::NSString("NSParagraphStyle")),
+    (
+        "_NSForegroundColorAttributeName",
+        HostConstant::NSString("NSColor"),
+    ),
+    (
+        "_NSParagraphStyleAttributeName",
+        HostConstant::NSString("NSParagraphStyle"),
+    ),
     ("_NSShadowAttributeName", HostConstant::NSString("NSShadow")),
     ("_AVFormatIDKey", HostConstant::NSString("AVFormatIDKey")),
-    ("_AVSampleRateKey", HostConstant::NSString("AVSampleRateKey")),
-    ("_AVNumberOfChannelsKey", HostConstant::NSString("AVNumberOfChannelsKey")),
-    ("_AVLinearPCMBitDepthKey", HostConstant::NSString("AVLinearPCMBitDepthKey")),
-    ("_AVLinearPCMIsBigEndianKey", HostConstant::NSString("AVLinearPCMIsBigEndianKey")),
-    ("_AVLinearPCMIsFloatKey", HostConstant::NSString("AVLinearPCMIsFloatKey")),
+    (
+        "_AVSampleRateKey",
+        HostConstant::NSString("AVSampleRateKey"),
+    ),
+    (
+        "_AVNumberOfChannelsKey",
+        HostConstant::NSString("AVNumberOfChannelsKey"),
+    ),
+    (
+        "_AVLinearPCMBitDepthKey",
+        HostConstant::NSString("AVLinearPCMBitDepthKey"),
+    ),
+    (
+        "_AVLinearPCMIsBigEndianKey",
+        HostConstant::NSString("AVLinearPCMIsBigEndianKey"),
+    ),
+    (
+        "_AVLinearPCMIsFloatKey",
+        HostConstant::NSString("AVLinearPCMIsFloatKey"),
+    ),
 ];
 
 const FUNCTIONS: FunctionExports = &[
@@ -630,7 +955,11 @@ fn SecItemCopyMatching(env: &mut Environment, query: id, result: MutPtr<id>) -> 
             msg![env; item mutableCopy]
         } else {
             let data = dict_get(env, item, "v_Data");
-            if data == nil { nil } else { retain(env, data) }
+            if data == nil {
+                nil
+            } else {
+                retain(env, data)
+            }
         };
         env.mem.write(result, out);
     }
@@ -653,7 +982,11 @@ fn SecItemDelete(env: &mut Environment, query: id) -> i32 {
         release(env, item);
         found = true;
     }
-    if found { ERR_SEC_SUCCESS } else { ERR_SEC_ITEM_NOT_FOUND }
+    if found {
+        ERR_SEC_SUCCESS
+    } else {
+        ERR_SEC_ITEM_NOT_FOUND
+    }
 }
 
 struct NSUUIDHostObject {

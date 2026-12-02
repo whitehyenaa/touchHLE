@@ -79,24 +79,26 @@ struct Track<'a> {
 }
 
 fn video_track(moov: &[u8]) -> Option<Track<'_>> {
-    boxes(moov).filter(|(k, _)| *k == b"trak").find_map(|(_, trak)| {
-        let mdia = child(trak, b"mdia")?;
-        let hdlr = child(mdia, b"hdlr")?;
-        if hdlr.get(8..12)? != b"vide" {
-            return None;
-        }
-        let mdhd = child(mdia, b"mdhd")?;
-        let (timescale, duration) = if mdhd[0] == 1 {
-            (be(&mdhd[20..], 4), be(&mdhd[24..], 8))
-        } else {
-            (be(&mdhd[12..], 4), be(&mdhd[16..], 4))
-        };
-        Some(Track {
-            stbl: path(mdia, &[b"minf", b"stbl"])?,
-            timescale: timescale as f64,
-            duration: duration as f64 / timescale as f64,
+    boxes(moov)
+        .filter(|(k, _)| *k == b"trak")
+        .find_map(|(_, trak)| {
+            let mdia = child(trak, b"mdia")?;
+            let hdlr = child(mdia, b"hdlr")?;
+            if hdlr.get(8..12)? != b"vide" {
+                return None;
+            }
+            let mdhd = child(mdia, b"mdhd")?;
+            let (timescale, duration) = if mdhd[0] == 1 {
+                (be(&mdhd[20..], 4), be(&mdhd[24..], 8))
+            } else {
+                (be(&mdhd[12..], 4), be(&mdhd[16..], 4))
+            };
+            Some(Track {
+                stbl: path(mdia, &[b"minf", b"stbl"])?,
+                timescale: timescale as f64,
+                duration: duration as f64 / timescale as f64,
+            })
         })
-    })
 }
 
 /// Returns (annex-B SPS/PPS header, NAL length size, width, height).
@@ -133,7 +135,9 @@ fn parse_samples(stbl: &[u8], timescale: f64) -> Option<Vec<Sample>> {
     let chunks: Vec<usize> = if let Some(stco) = child(stbl, b"stco") {
         table(stco, 0, 4)?.map(|e| be(e, 4) as usize).collect()
     } else {
-        table(child(stbl, b"co64")?, 0, 8)?.map(|e| be(e, 8) as usize).collect()
+        table(child(stbl, b"co64")?, 0, 8)?
+            .map(|e| be(e, 8) as usize)
+            .collect()
     };
     // (first chunk, samples per chunk), 1-based chunks.
     let stsc: Vec<(usize, usize)> = table(child(stbl, b"stsc")?, 0, 12)?
@@ -149,7 +153,11 @@ fn parse_samples(stbl: &[u8], timescale: f64) -> Option<Vec<Sample>> {
         let mut offset = chunk_offset;
         for _ in 0..per_chunk {
             let size = *sizes.get(s)?;
-            samples.push(Sample { offset, size, time: ticks as f64 / timescale });
+            samples.push(Sample {
+                offset,
+                size,
+                time: ticks as f64 / timescale,
+            });
             ticks += deltas.next().unwrap_or(0);
             offset += size;
             s += 1;
@@ -164,7 +172,9 @@ fn to_annex_b(sample: &[u8], nal_length_size: usize, out: &mut Vec<u8>) {
     while p + nal_length_size <= sample.len() {
         let len = be(&sample[p..], nal_length_size) as usize;
         p += nal_length_size;
-        let Some(nal) = sample.get(p..p + len) else { break };
+        let Some(nal) = sample.get(p..p + len) else {
+            break;
+        };
         out.extend_from_slice(&[0, 0, 0, 1]);
         out.extend_from_slice(nal);
         p += len;
@@ -212,9 +222,13 @@ impl VideoStream {
             self.next += 1;
             let is_last = self.samples.get(self.next).is_none_or(|s| s.time > time);
             packet.clear();
-            let Some(bytes) = self.data.get(offset..offset + size) else { continue };
+            let Some(bytes) = self.data.get(offset..offset + size) else {
+                continue;
+            };
             to_annex_b(bytes, self.nal_length_size, &mut packet);
-            let Ok(Some(yuv)) = self.decoder.decode(&packet) else { continue };
+            let Ok(Some(yuv)) = self.decoder.decode(&packet) else {
+                continue;
+            };
             if !is_last {
                 continue; // only convert the frame that will be shown
             }
@@ -238,7 +252,9 @@ fn test_to_annex_b_and_boxes() {
     let mut out = Vec::new();
     to_annex_b(&[0, 0, 0, 2, 0xaa, 0xbb, 0, 0, 0, 1, 0xcc], 4, &mut out);
     assert_eq!(out, [0, 0, 0, 1, 0xaa, 0xbb, 0, 0, 0, 1, 0xcc]);
-    let b = [0, 0, 0, 12, b'f', b'r', b'e', b'e', 1, 2, 3, 4, 0, 0, 0, 8, b'm', b'o', b'o', b'v'];
+    let b = [
+        0, 0, 0, 12, b'f', b'r', b'e', b'e', 1, 2, 3, 4, 0, 0, 0, 8, b'm', b'o', b'o', b'v',
+    ];
     let kinds: Vec<_> = boxes(&b).map(|(k, v)| (k.to_vec(), v.len())).collect();
     assert_eq!(kinds, [(b"free".to_vec(), 4), (b"moov".to_vec(), 0)]);
 }
@@ -257,11 +273,18 @@ fn mp4_decode_real_file() {
     assert_eq!(frame.len(), w * h * 4);
     let mut ppm = format!("P6 {w} {h} 255\n").into_bytes();
     for row in frame.chunks_exact(w * 4).rev() {
-        row.chunks_exact(4).for_each(|p| ppm.extend_from_slice(&p[..3]));
+        row.chunks_exact(4)
+            .for_each(|p| ppm.extend_from_slice(&p[..3]));
     }
     std::fs::write(format!("{path}.ppm"), ppm).unwrap();
     assert!(v.advance_to(v.duration + 1.0) || v.next == v.samples.len());
-    println!("duration {} size {}x{} samples {}", v.duration, w, h, v.samples.len());
+    println!(
+        "duration {} size {}x{} samples {}",
+        v.duration,
+        w,
+        h,
+        v.samples.len()
+    );
 }
 
 #[test]
@@ -269,7 +292,13 @@ fn mp4_decode_real_file() {
 fn mp4_audio_real_file() {
     let path = std::env::var("TOUCHHLE_TEST_MP4").unwrap();
     let data = std::fs::read(&path).unwrap();
-    let pcm = crate::audio::symphonia_formats::decode_symphonia_to_pcm(std::io::Cursor::new(data)).unwrap();
-    println!("audio {} Hz {} ch {} bytes", pcm.sample_rate, pcm.channels, pcm.bytes.len());
+    let pcm = crate::audio::symphonia_formats::decode_symphonia_to_pcm(std::io::Cursor::new(data))
+        .unwrap();
+    println!(
+        "audio {} Hz {} ch {} bytes",
+        pcm.sample_rate,
+        pcm.channels,
+        pcm.bytes.len()
+    );
     assert!(!pcm.bytes.is_empty());
 }

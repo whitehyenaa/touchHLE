@@ -17,7 +17,10 @@ pub(super) fn objc_retain(env: &mut Environment, obj: id) -> id {
     if obj != nil && std::env::var_os("TOUCHHLE_TRACE_RETAIN").is_some() {
         let isa = super::ObjC::read_isa(obj, &env.mem);
         let lr = env.cpu.regs()[crate::cpu::Cpu::LR];
-        log!("objc_retain({obj:?}) isa={isa:?} known={} lr={lr:#x}", env.objc.get_host_object(isa).is_some());
+        log!(
+            "objc_retain({obj:?}) isa={isa:?} known={} lr={lr:#x}",
+            env.objc.get_host_object(isa).is_some()
+        );
     }
     retain(env, obj)
 }

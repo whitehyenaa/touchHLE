@@ -284,7 +284,13 @@ pub(super) fn handle_timer(env: &mut Environment, timer: id) -> Option<Instant> 
 
 /// Debug aid (TOUCHHLE_OBJ_STATS): "TargetClass selector valid/invalid".
 pub fn describe(env: &mut Environment, timer: id) -> String {
-    let &NSTimerHostObject { target, selector, due_by, repeats, .. } = env.objc.borrow(timer);
+    let &NSTimerHostObject {
+        target,
+        selector,
+        due_by,
+        repeats,
+        ..
+    } = env.objc.borrow(timer);
     let class = if target == nil {
         "nil".to_string()
     } else {

@@ -11,6 +11,7 @@ use super::ns_property_list_serialization::{
 };
 use super::ns_string::{from_rust_string, get_static_str, to_rust_string};
 use super::{_nib_archive_decoder, ns_array, ns_keyed_unarchiver, ns_string, ns_url, NSUInteger};
+use super::{NSComparisonResult, NSOrderedDescending};
 use crate::abi::{CallFromHost, GuestFunction, VaList};
 use crate::frameworks::core_foundation::{CFHashCode, CFIndex};
 use crate::frameworks::foundation::ns_enumerator::{
@@ -28,7 +29,6 @@ use crate::objc::{
     autorelease, id, msg, msg_class, msg_send, nil, objc_classes, release, retain, Class,
     ClassExports, HostObject, NSZonePtr, SEL,
 };
-use super::{NSComparisonResult, NSOrderedDescending};
 use crate::{impl_HostObject_with_superclass, Environment};
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
