@@ -90,7 +90,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, domain);
     release(env, user_info);
 
-    env.objc.dealloc_object(this, &mut env.mem);
+    crate::objc::dispose(env, this);
 }
 
 - (NSInteger)code {

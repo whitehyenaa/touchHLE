@@ -95,7 +95,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         CGDataProviderHostObject::CGImage(cg_image) => CGImageRelease(env, cg_image),
         CGDataProviderHostObject::CFData(cf_data) => CFRelease(env, cf_data),
     }
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end

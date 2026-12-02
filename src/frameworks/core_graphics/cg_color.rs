@@ -38,6 +38,9 @@ pub struct CGColorHostObject {
     pub g: CGFloat,
     pub b: CGFloat,
     pub a: CGFloat,
+    /// Pattern colour: (retained `CGImageRef`, tile width, tile height in
+    /// points). r/g/b/a then hold the image's average colour as a fallback.
+    pub pattern: Option<(crate::objc::id, CGFloat, CGFloat)>,
 }
 impl HostObject for CGColorHostObject {}
 // Implemented to aid animation code.
@@ -52,6 +55,7 @@ impl Mul<f32> for CGColorHostObject {
             g: self.g * rhs,
             b: self.b * rhs,
             a: self.a * rhs,
+            pattern: self.pattern,
         }
     }
 }
@@ -65,6 +69,7 @@ impl Add<CGColorHostObject> for CGColorHostObject {
             g: self.g + rhs.g,
             b: self.b + rhs.b,
             a: self.a + rhs.a,
+            pattern: self.pattern,
         }
     }
 }
@@ -78,6 +83,7 @@ impl Sub<CGColorHostObject> for CGColorHostObject {
             g: self.g - rhs.g,
             b: self.b - rhs.b,
             a: self.a - rhs.a,
+            pattern: self.pattern,
         }
     }
 }
@@ -142,6 +148,30 @@ pub fn from_rgba(env: &mut Environment, rgba: (CGFloat, CGFloat, CGFloat, CGFloa
         g,
         b,
         a,
+        pattern: None,
+    });
+    let class = env.objc.get_known_class("_touchHLE_CGColor", &mut env.mem);
+    env.objc.alloc_object(class, host_obj, &mut env.mem)
+}
+
+/// Shortcut for `+[UIColor colorWithPatternImage:]`.
+/// ponytail: the image is retained for the process lifetime (patterns are a
+/// handful of small backgrounds); release it in a CGColor dealloc if needed.
+pub fn from_pattern(
+    env: &mut Environment,
+    image: crate::objc::id,
+    tile_size: (CGFloat, CGFloat),
+    average: (CGFloat, CGFloat, CGFloat, CGFloat),
+) -> CGColorRef {
+    crate::objc::retain(env, image);
+    let (r, g, b, a) = average;
+    let host_obj = Box::new(CGColorHostObject {
+        color_space_name: kCGColorSpaceGenericRGB,
+        r,
+        g,
+        b,
+        a,
+        pattern: Some((image, tile_size.0, tile_size.1)),
     });
     let class = env.objc.get_known_class("_touchHLE_CGColor", &mut env.mem);
     env.objc.alloc_object(class, host_obj, &mut env.mem)

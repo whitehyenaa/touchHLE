@@ -244,6 +244,73 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.framework_state.uikit.ui_view.animation_block_count += 1;
 }
 
+// Block-based animations (iOS 4+), built on beginAnimations/commitAnimations.
+// ponytail: UIViewAnimationOptions other than the curve are ignored
+// (repeat, autoreverse, allow-interaction, transitions).
++ (())animateWithDuration:(NSTimeInterval)duration
+               animations:(id)animations {
+    () = msg_class![env; UIView animateWithDuration:duration delay:0.0f64 options:0u32 animations:animations completion:nil];
+}
++ (())animateWithDuration:(NSTimeInterval)duration
+               animations:(id)animations
+               completion:(id)completion {
+    () = msg_class![env; UIView animateWithDuration:duration delay:0.0f64 options:0u32 animations:animations completion:completion];
+}
++ (())animateWithDuration:(NSTimeInterval)duration
+                    delay:(NSTimeInterval)delay
+                  options:(u32)options
+               animations:(id)animations
+               completion:(id)completion {
+    () = msg_class![env; UIView beginAnimations:nil context:(ConstVoidPtr::null())];
+    () = msg_class![env; UIView setAnimationDuration:duration];
+    () = msg_class![env; UIView setAnimationDelay:delay];
+    // UIViewAnimationOptionCurve* occupy bits 16-17 and match UIViewAnimationCurve.
+    let curve: UIViewAnimationCurve = ((options >> 16) & 3) as _;
+    () = msg_class![env; UIView setAnimationCurve:curve];
+    if animations != nil {
+        crate::objc::blocks::invoke_void_block(env, animations);
+    }
+    () = msg_class![env; UIView commitAnimations];
+    if completion != nil {
+        crate::libc::dispatch::post_block_with_arg(env, completion, 1, Some(duration + delay));
+    }
+}
+
+// ponytail: transitions (flip/curl/cross-dissolve) aren't drawn; the change
+// applies instantly and completion fires after the duration.
++ (())transitionWithView:(id)_view
+                duration:(NSTimeInterval)duration
+                 options:(u32)_options
+              animations:(id)animations
+              completion:(id)completion {
+    if animations != nil {
+        crate::objc::blocks::invoke_void_block(env, animations);
+    }
+    if completion != nil {
+        crate::libc::dispatch::post_block_with_arg(env, completion, 1, Some(duration));
+    }
+}
++ (())transitionFromView:(id)from_view
+                  toView:(id)to_view
+                duration:(NSTimeInterval)duration
+                 options:(u32)options
+              completion:(id)completion {
+    const SHOW_HIDE_TRANSITION_VIEWS: u32 = 1 << 8;
+    if options & SHOW_HIDE_TRANSITION_VIEWS != 0 {
+        () = msg![env; from_view setHidden:true];
+        () = msg![env; to_view setHidden:false];
+    } else {
+        let superview: id = msg![env; from_view superview];
+        if superview != nil {
+            () = msg![env; superview insertSubview:to_view aboveSubview:from_view];
+        }
+        () = msg![env; from_view removeFromSuperview];
+    }
+    if completion != nil {
+        crate::libc::dispatch::post_block_with_arg(env, completion, 1, Some(duration));
+    }
+}
+
 + (())commitAnimations {
     log_dbg!("[UIView commitAnimations]");
 
@@ -367,6 +434,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     let key_ns_string = get_static_str(env, "UIMultipleTouchEnabled");
     let multi_touch_enabled: bool = msg![env; coder decodeBoolForKey:key_ns_string];
 
+    let key_ns_string = get_static_str(env, "UIClipsToBounds");
+    let clips_to_bounds: bool = msg![env; coder decodeBoolForKey:key_ns_string];
+
     let key_ns_string = get_static_str(env, "UISubviews");
     let subviews: id = msg![env; coder decodeObjectForKey:key_ns_string];
     let subview_count: NSUInteger = msg![env; subviews count];
@@ -392,6 +462,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg![env; this setBackgroundColor:bg_color];
     () = msg![env; this setTag:tag];
     () = msg![env; this setMultipleTouchEnabled:multi_touch_enabled];
+    () = msg![env; this setClipsToBounds:clips_to_bounds];
 
     for i in 0..subview_count {
         let subview: id = msg![env; subviews objectAtIndex:i];
@@ -409,17 +480,15 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)viewWithTag:(NSInteger)tag {
-    let &UIViewHostObject {
-        ref subviews,
-        tag: view_tag,
-        ..
-    } = env.objc.borrow(this);
-    if view_tag == tag {
+    let host = env.objc.borrow::<UIViewHostObject>(this);
+    if host.tag == tag {
         return this;
     }
-    for view in subviews {
-        if env.objc.borrow::<UIViewHostObject>(*view).tag == tag {
-            return *view;
+    // Real UIKit searches the whole subtree, not just direct children.
+    for view in host.subviews.clone() {
+        let found: id = msg![env; view viewWithTag:tag];
+        if found != nil {
+            return found;
         }
     }
     nil
@@ -447,6 +516,19 @@ pub const CLASSES: ClassExports = objc_classes! {
     // On iOS 5.1 and earlier, the default implementation of this method does
     // nothing.
 }
+
+// ponytail: no deferred layout pass; lay out right away, guarding against
+// a layoutSubviews that calls setNeedsLayout on itself.
+- (())setNeedsLayout {
+    thread_local! { static IN_LAYOUT: std::cell::RefCell<Vec<id>> = const { std::cell::RefCell::new(Vec::new()) }; }
+    if IN_LAYOUT.with(|l| l.borrow().contains(&this)) {
+        return;
+    }
+    IN_LAYOUT.with(|l| l.borrow_mut().push(this));
+    () = msg![env; this layoutSubviews];
+    IN_LAYOUT.with(|l| l.borrow_mut().retain(|&v| v != this));
+}
+- (())layoutIfNeeded {}
 
 - (id)superview {
     env.objc.borrow::<UIViewHostObject>(this).superview
@@ -542,6 +624,18 @@ pub const CLASSES: ClassExports = objc_classes! {
     subviews.insert(idx, view);
 
     () = msg![env; this_layer insertSublayer:subview_layer below:sibling_layer];
+}
+
+- (())insertSubview:(id)view aboveSubview:(id)sibling {
+    retain(env, view); // keep alive across the removal
+    () = msg![env; view removeFromSuperview];
+    let idx = env.objc.borrow::<UIViewHostObject>(this).subviews.iter().position(|&v| v == sibling);
+    let idx: NSInteger = match idx {
+        Some(i) => i as NSInteger + 1,
+        None => env.objc.borrow::<UIViewHostObject>(this).subviews.len() as NSInteger,
+    };
+    () = msg![env; this insertSubview:view atIndex:idx];
+    release(env, view);
 }
 
 - (())bringSubviewToFront:(id)subview {
@@ -640,7 +734,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         state.iter().position(|&v| v == this).unwrap()
     );
 
-    env.objc.dealloc_object(this, &mut env.mem);
+    crate::objc::dispose(env, this);
 }
 
 - (id)layer {
@@ -657,7 +751,12 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())setClipsToBounds:(bool)clips {
-    todo_objc_setter!(this, clips);
+    let layer = env.objc.borrow::<UIViewHostObject>(this).layer;
+    msg![env; layer setMasksToBounds:clips]
+}
+- (bool)clipsToBounds {
+    let layer = env.objc.borrow::<UIViewHostObject>(this).layer;
+    msg![env; layer masksToBounds]
 }
 
 - (bool)isOpaque {
@@ -892,6 +991,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; this_layer convertRect:rect toLayer:other_layer]
 }
 
+// ponytail: iOS 7 tint is accepted and ignored (nothing here draws with it).
+- (())setTintColor:(id)_color {}
+- (id)tintColor {
+    nil
+}
+- (())setTintAdjustmentMode:(NSInteger)_mode {}
 - (())setAutoresizingMask:(NSUInteger)mask {
     todo_objc_setter!(this, mask);
 }
@@ -957,7 +1062,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     } = *env.objc.borrow::<UIViewAnimationDelegateHostObject>(this);
     release(env, animation_id);
     release(env, delegate);
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 // CAAnimationDelegate protocol implementation

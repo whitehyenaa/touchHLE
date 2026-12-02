@@ -1258,6 +1258,7 @@ impl Window {
         };
 
         self.window.gl_swap_window();
+        crate::environment::heartbeat();
 
         // hold onto GL context so the image doesn't disappear, and hold
         // onto image so we can rotate later if necessary
@@ -1267,6 +1268,7 @@ impl Window {
     /// presented.
     pub fn swap_window(&self) {
         self.window.gl_swap_window();
+        crate::environment::heartbeat();
     }
 
     /// Consider the emulated device to be rotated to a particular orientation.

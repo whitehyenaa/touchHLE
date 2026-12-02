@@ -123,7 +123,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         env.mem.free(buffer);
     }
 
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 // TODO: implement calls to delegate methods

@@ -115,7 +115,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let url = env.objc.borrow::<MPMoviePlayerControllerHostObject>(this).content_url;
     release(env, url);
 
-    env.objc.dealloc_object(this, &mut env.mem);
+    crate::objc::dispose(env, this);
 }
 
 - (id)contentURL {

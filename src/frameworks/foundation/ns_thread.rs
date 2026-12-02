@@ -230,7 +230,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     log_dbg!("[(NSThread*){:?} dealloc]", this);
     let host_object = env.objc.borrow::<NSThreadHostObject>(this);
     release(env, host_object.thread_dictionary);
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end

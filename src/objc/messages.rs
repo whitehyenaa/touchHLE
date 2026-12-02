@@ -35,7 +35,18 @@ pub(super) struct ThreadInitializer {
 }
 
 fn maybe_initialize_class(env: &mut Environment, receiver: id) {
-    let class_host_object = env.objc.get_host_object(receiver).unwrap();
+    let Some(class_host_object) = env.objc.get_host_object(receiver) else {
+        // Stack and global blocks are guest-memory objects with no host
+        // entry; their (host) class never needs +initialize.
+        let isa = super::ObjC::read_isa(receiver, &env.mem);
+        if env.objc.get_host_object(isa).is_some() {
+            return;
+        }
+        panic!(
+            "Message receiver class {:?} is not a known class (bad isa or uninitialised object?)",
+            receiver
+        );
+    };
     let Some(&super::ClassHostObject {
         superclass,
         is_metaclass,
@@ -210,6 +221,8 @@ fn objc_msgSend_inner(
                 is_metaclass,
                 ..
             } = class_host_object.as_any().downcast_ref().unwrap();
+            let name = name.clone();
+            env.stack_trace_current();
 
             panic!(
                 "{} {:?} ({}class \"{}\", {:?}){} does not respond to selector \"{}\"!",
@@ -321,10 +334,58 @@ Type mismatch when sending message {} to {:?}!
 /// Standard variant of `objc_msgSend`. See [objc_msgSend_inner].
 #[allow(non_snake_case)]
 pub(crate) fn objc_msgSend(env: &mut Environment, receiver: id, selector: SEL) {
+    // Debug aids (read once): TOUCHHLE_TRACE_MSG_LR=lo-hi (hex) logs messages
+    // sent from guest code whose return address is in [lo, hi), with the r0
+    // result; TOUCHHLE_TRACE_MSG_SEL=a,b,c further limits that to selectors
+    // containing one of the substrings.
+    static TRACE: std::sync::OnceLock<Option<(u32, u32, Vec<String>)>> = std::sync::OnceLock::new();
+    let trace = TRACE.get_or_init(|| {
+        let r = std::env::var("TOUCHHLE_TRACE_MSG_LR").ok()?;
+        let (lo, hi) = r.split_once('-')?;
+        let lo = u32::from_str_radix(lo.trim_start_matches("0x"), 16).ok()?;
+        let hi = u32::from_str_radix(hi.trim_start_matches("0x"), 16).ok()?;
+        let sels = std::env::var("TOUCHHLE_TRACE_MSG_SEL")
+            .map(|s| s.split(',').map(str::to_string).collect())
+            .unwrap_or_default();
+        Some((lo, hi, sels))
+    });
+    let traced = trace.as_ref().is_some_and(|(lo, hi, sels)| {
+        let lr = env.cpu.regs()[crate::cpu::Cpu::LR] & !1;
+        *lo <= lr && lr < *hi && (sels.is_empty() || {
+            let name = selector.as_str(&env.mem);
+            sels.iter().any(|s| name.contains(s.as_str()))
+        })
+    });
+    let lr = env.cpu.regs()[crate::cpu::Cpu::LR] & !1;
+    if traced {
+        let class = if receiver == nil { nil } else { super::ObjC::read_isa(receiver, &env.mem) };
+        let class_name = if class == nil { "nil".to_string() } else { env.objc.get_class_name(class).to_string() };
+        log!("msg lr={lr:#x} [{receiver:?} ({class_name}) {}]", selector.as_str(&env.mem));
+        // Show an object argument (r2) when it's a string or number.
+        // Registers are saved/restored: the nested message clobbers them.
+        let saved = *env.cpu.regs();
+        let arg: id = crate::mem::Ptr::from_bits(env.cpu.regs()[2]);
+        let printable = env.objc.get_host_object(arg).is_some() && {
+            let c = super::ObjC::read_isa(arg, &env.mem);
+            let name = env.objc.get_class_name(c);
+            name.contains("String") || name.contains("Number")
+        };
+        if printable {
+            let desc: id = msg![env; arg description];
+            if desc != nil {
+                let s = crate::frameworks::foundation::ns_string::to_rust_string(env, desc).to_string();
+                log!("  arg2={}", s.chars().take(80).collect::<String>());
+            }
+        }
+        *env.cpu.regs_mut() = saved;
+    }
     objc_msgSend_inner(
         env, receiver, selector, /* super2: */ None, /* tolerate_type_mismatch: */ false,
         /* skip_initialize: */ false,
-    )
+    );
+    if traced {
+        log!("  => r0={:#x}", env.cpu.regs()[0]);
+    }
 }
 
 #[allow(non_snake_case)]

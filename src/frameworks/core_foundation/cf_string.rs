@@ -325,7 +325,7 @@ fn CFStringGetBytes(
         ns_string::get_bytes_buffer_inner(env, substring, buffer, buffer_size, encoding, false);
     assert!(success); // TODO
     let length: NSUInteger = msg![env; substring length];
-    assert_eq!(length, range_len.try_into().unwrap());
+    assert_eq!(length, NSUInteger::try_from(range_len).unwrap());
 
     if !used_buf_len.is_null() {
         let result_bytes_length: NSUInteger =
@@ -345,6 +345,14 @@ fn CFStringGetFileSystemRepresentation(
 ) -> bool {
     let max_buflen: NSUInteger = max_buflen.try_into().unwrap();
     msg![env; string getFileSystemRepresentation:buffer maxLength:max_buflen]
+}
+
+fn CFStringGetFastestEncoding(_env: &mut Environment, _the_string: CFStringRef) -> CFStringEncoding {
+    // Our strings are stored as UTF-8 on the host side.
+    kCFStringEncodingUTF8
+}
+fn CFStringGetSmallestEncoding(_env: &mut Environment, _the_string: CFStringRef) -> CFStringEncoding {
+    kCFStringEncodingUTF8
 }
 
 fn CFStringGetLength(env: &mut Environment, the_string: CFStringRef) -> CFIndex {
@@ -470,6 +478,8 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFStringGetBytes(_, _, _, _, _, _, _, _)),
     export_c_func!(CFStringGetFileSystemRepresentation(_, _, _)),
     export_c_func!(CFStringGetIntValue(_)),
+    export_c_func!(CFStringGetFastestEncoding(_)),
+    export_c_func!(CFStringGetSmallestEncoding(_)),
     export_c_func!(CFStringGetLength(_)),
     export_c_func!(CFStringFind(_, _, _)),
     export_c_func!(CFStringHasSuffix(_, _)),

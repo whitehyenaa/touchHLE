@@ -65,7 +65,24 @@ fn CFDataGetBytes(env: &mut Environment, data: CFDataRef, range: CFRange, buffer
     msg![env; data getBytes:buffer range:range]
 }
 
+fn CFDataCreateMutable(env: &mut Environment, _allocator: CFAllocatorRef, _capacity: CFIndex) -> CFDataRef {
+    msg_class![env; NSMutableData new]
+}
+
+fn CFDataGetMutableBytePtr(env: &mut Environment, data: CFDataRef) -> MutPtr<u8> {
+    let ptr: MutVoidPtr = msg![env; data mutableBytes];
+    ptr.cast()
+}
+
+fn CFDataSetLength(env: &mut Environment, data: CFDataRef, length: CFIndex) {
+    let length: NSUInteger = length.try_into().unwrap();
+    msg![env; data setLength:length]
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(CFDataCreateMutable(_, _)),
+    export_c_func!(CFDataGetMutableBytePtr(_)),
+    export_c_func!(CFDataSetLength(_, _)),
     export_c_func!(CFDataCreate(_, _, _)),
     export_c_func!(CFDataCreateWithBytesNoCopy(_, _, _, _)),
     export_c_func!(CFDataGetLength(_)),

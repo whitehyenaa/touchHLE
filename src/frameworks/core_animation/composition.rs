@@ -32,6 +32,8 @@ pub(super) struct State {
     recomposite_next: Option<Instant>,
     fps_counter: Option<FpsCounter>,
     misc_gl_objects: Option<MiscGlObjects>,
+    /// Repeating textures for pattern background colours, by `CGImageRef`.
+    pattern_textures: std::collections::HashMap<id, GLuint>,
 }
 
 struct MiscGlObjects {
@@ -119,6 +121,8 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
         .core_animation
         .composition
         .recomposite_next = new_recomposite_next;
+
+    crate::frameworks::avfoundation::av_player::update_videos(env);
 
     let window_layers: Vec<id> = windows
         .into_iter()
@@ -335,8 +339,15 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
                 root_layer,
                 cumulative_transform,
                 opacity,
+                None,
+                (screen_bounds.size.height, scale_hack as f32),
             );
         }
+    }
+    {
+        let window = env.window.as_mut().unwrap();
+        let mut gles = window.make_internal_gl_ctx_current();
+        unsafe { gles.Disable(gles11::SCISSOR_TEST) };
     }
 
     // Re-borrow
@@ -410,6 +421,10 @@ unsafe fn composite_layer_recursive(
     layer: id,
     cumulative_transform: Matrix<4>,
     opacity: CGFloat,
+    // masksToBounds clip inherited from ancestors, in screen points
+    // [x0, y0, x1, y1], and (screen height, points-to-pixels scale).
+    clip: Option<[f32; 4]>,
+    screen: (f32, f32),
 ) {
     // TODO: this can't handle zPosition among other things, but it is not
     //       supported yet :)
@@ -425,8 +440,10 @@ unsafe fn composite_layer_recursive(
 
     let window = env.window.as_mut().unwrap();
     let mut gles = window.make_internal_gl_ctx_current();
+    set_scissor(gles.as_mut(), clip, screen);
 
     let opacity = opacity * host_obj.opacity;
+    let mut child_clip = clip;
     let cumulative_transform = {
         let CALayerHostObject { bounds, .. } = host_obj;
 
@@ -437,13 +454,28 @@ unsafe fn composite_layer_recursive(
 
         // Reposition and scale the unit quad (see ARRAY_BUFFER binding)
         // so it will have the right size in this layer's co-ordinate space.
+        let quad = Matrix::<4>::from(&Matrix::scale_2d(bounds.size.width, bounds.size.height))
+            .multiply(&Matrix::translate_3d(bounds.origin.x, bounds.origin.y, 0.0))
+            .multiply(&cumulative_transform);
+        if host_obj.masks_to_bounds {
+            // ponytail: clip to the screen-space bounding box (exact for the
+            // axis-aligned layers games use; rotated clips would need stencil).
+            let pts = [[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
+                .map(|[u, v]| quad.transform([u, v, 0.0, 1.0]));
+            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for p in pts {
+                x0 = x0.min(p[0]);
+                y0 = y0.min(p[1]);
+                x1 = x1.max(p[0]);
+                y1 = y1.max(p[1]);
+            }
+            child_clip = Some(match clip {
+                Some([a, b, c, d]) => [x0.max(a), y0.max(b), x1.min(c), y1.min(d)],
+                None => [x0, y0, x1, y1],
+            });
+        }
         gles.MatrixMode(gles11::MODELVIEW);
-        load_matrix(
-            gles.as_mut(),
-            Matrix::<4>::from(&Matrix::scale_2d(bounds.size.width, bounds.size.height))
-                .multiply(&Matrix::translate_3d(bounds.origin.x, bounds.origin.y, 0.0))
-                .multiply(&cumulative_transform),
-        );
+        load_matrix(gles.as_mut(), quad);
 
         cumulative_transform
     };
@@ -469,7 +501,52 @@ unsafe fn composite_layer_recursive(
         gles.BlendFunc(gles11::ONE, gles11::ONE_MINUS_SRC_ALPHA);
 
         let radius = host_obj.corner_radius;
-        if radius == 0.0 {
+        if let (Some((image, tile_w, tile_h)), 0.0) = (background_color.pattern, radius) {
+            let square_buffer = misc.basic_square_buffer;
+            let state = &mut env.framework_state.core_animation.composition;
+            let texture = match state.pattern_textures.get(&image) {
+                Some(&t) => {
+                    gles.BindTexture(gles11::TEXTURE_2D, t);
+                    t
+                }
+                None => {
+                    let mut t = 0;
+                    gles.GenTextures(1, &mut t);
+                    gles.BindTexture(gles11::TEXTURE_2D, t);
+                    let img = cg_image::borrow_image(&env.objc, image);
+                    upload_rgba8_pixels(gles.as_mut(), img.pixels(), img.dimensions());
+                    gles.TexParameteri(gles11::TEXTURE_2D, gles11::TEXTURE_WRAP_S, gles11::REPEAT as _);
+                    gles.TexParameteri(gles11::TEXTURE_2D, gles11::TEXTURE_WRAP_T, gles11::REPEAT as _);
+                    state.pattern_textures.insert(image, t);
+                    t
+                }
+            };
+            let _ = texture;
+            gles.Color4f(opacity, opacity, opacity, opacity);
+            gles.Enable(gles11::TEXTURE_2D);
+            // Tile in layer points: scale the unit-square UVs by bounds/tile.
+            gles.MatrixMode(gles11::TEXTURE);
+            load_matrix(
+                gles.as_mut(),
+                Matrix::<4>::from(&Matrix::scale_2d(
+                    host_obj.bounds.size.width / tile_w.max(1.0),
+                    host_obj.bounds.size.height / tile_h.max(1.0),
+                )),
+            );
+            gles.EnableClientState(gles11::VERTEX_ARRAY);
+            gles.BindBuffer(gles11::ARRAY_BUFFER, square_buffer);
+            gles.VertexPointer(2, gles11::FLOAT, 0, 0 as *const GLvoid);
+            gles.EnableClientState(gles11::TEXTURE_COORD_ARRAY);
+            gles.TexCoordPointer(2, gles11::FLOAT, 0, 0 as *const GLvoid);
+            gles.DrawElements(
+                gles11::TRIANGLES,
+                SQUARE_INDICES.len() as _,
+                gles11::UNSIGNED_BYTE,
+                0 as *const GLvoid,
+            );
+            gles.LoadIdentity();
+            gles.MatrixMode(gles11::MODELVIEW);
+        } else if radius == 0.0 {
             gles.Disable(gles11::TEXTURE_2D);
             gles.DisableClientState(gles11::TEXTURE_COORD_ARRAY);
 
@@ -598,8 +675,17 @@ unsafe fn composite_layer_recursive(
             .as_ref()
             .unwrap();
 
+        if let Some(r) = host_obj.presented_rect {
+            let quad = Matrix::<4>::from(&Matrix::scale_2d(r.size.width, r.size.height))
+                .multiply(&Matrix::translate_3d(r.origin.x, r.origin.y, 0.0))
+                .multiply(&cumulative_transform);
+            load_matrix(gles.as_mut(), quad);
+        }
         gles.Color4f(opacity, opacity, opacity, opacity);
-        if opacity == 1.0 && host_obj.opaque && !have_background {
+        // `opaque` only promises that drawRect: output fills the layer; an
+        // image set as `contents` keeps its own alpha (nibs often mark image
+        // views with transparent PNGs as opaque).
+        if opacity == 1.0 && host_obj.opaque && !have_background && host_obj.contents == nil {
             gles.Disable(gles11::BLEND);
         } else {
             gles.Enable(gles11::BLEND);
@@ -635,14 +721,29 @@ unsafe fn composite_layer_recursive(
     // avoid holding mutable borrow while recursing
     let original_host_obj = env.objc.borrow_mut::<CALayerHostObject>(layer);
     for &child_layer in &original_host_obj.sublayers.clone() {
-        // TODO: clipping/masksToBounds support
         composite_layer_recursive(
             env,
             animation_state,
             child_layer,
             cumulative_transform,
             opacity,
+            child_clip,
+            screen,
         )
+    }
+}
+
+/// Apply a masksToBounds clip (screen points) as the GL scissor box, or turn
+/// scissoring off. The framebuffer's origin is bottom-left.
+unsafe fn set_scissor(gles: &mut dyn GLES, clip: Option<[f32; 4]>, (screen_h, scale): (f32, f32)) {
+    match clip {
+        None => gles.Disable(gles11::SCISSOR_TEST),
+        Some([x0, y0, x1, y1]) => {
+            let px = |v: f32| (v * scale).round() as GLint;
+            let (w, h) = ((px(x1) - px(x0)).max(0), (px(y1) - px(y0)).max(0));
+            gles.Enable(gles11::SCISSOR_TEST);
+            gles.Scissor(px(x0), px(screen_h) - px(y1), w, h);
+        }
     }
 }
 

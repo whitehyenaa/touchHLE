@@ -47,6 +47,8 @@ struct AVAudioPlayerHostObject {
     volume: f32,
     is_playing: bool,
     num_of_loops: NSInteger,
+    /// Weak, as on iOS.
+    delegate: id,
 }
 impl HostObject for AVAudioPlayerHostObject {}
 
@@ -75,6 +77,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         set_current_time: 0.0,
         volume: 1.0,
         is_playing: false,
+        delegate: nil,
         num_of_loops: 0
     });
     env.objc.alloc_object(this, host_object, &mut env.mem)
@@ -142,7 +145,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())setDelegate:(id)delegate {
-    todo_objc_setter!(this, delegate);
+    env.objc.borrow_mut::<AVAudioPlayerHostObject>(this).delegate = delegate;
+}
+- (id)delegate {
+    env.objc.borrow::<AVAudioPlayerHostObject>(this).delegate
 }
 - (())setMeteringEnabled:(bool)enabled {
     todo_objc_setter!(this, enabled);
@@ -277,7 +283,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     AudioQueueDispose(env, audio_queue.unwrap(), true);
     env.mem.free(audio_queue_buffers.unwrap().cast());
 
-    let &AVAudioPlayerHostObject { audio_file_url, output_callback, num_of_loops, audio_file_id, .. } = env.objc.borrow(this);
+    let &AVAudioPlayerHostObject { audio_file_url, output_callback, num_of_loops, audio_file_id, delegate, .. } = env.objc.borrow(this);
     *env.objc.borrow_mut::<AVAudioPlayerHostObject>(this) = AVAudioPlayerHostObject {
         audio_file_url,
         output_callback,
@@ -290,7 +296,8 @@ pub const CLASSES: ClassExports = objc_classes! {
         current_packet: 0,
         set_current_time: 0.0,
         volume: 1.0,
-        is_playing: false
+        is_playing: false,
+        delegate,
     };
 }
 
@@ -306,7 +313,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     if let Some(audio_file_id) = audio_file_id {
         AudioFileClose(env, audio_file_id);
     }
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 - (NSTimeInterval)currentTime {
@@ -457,6 +464,13 @@ fn _touchHLE_AVAudioPlayerOutputBufferHelper(
             env.objc
                 .borrow_mut::<AVAudioPlayerHostObject>(av_audio_player)
                 .is_playing = false;
+            let delegate = env.objc.borrow::<AVAudioPlayerHostObject>(av_audio_player).delegate;
+            let sel = env.objc.lookup_selector("audioPlayerDidFinishPlaying:successfully:");
+            if let Some(sel) = sel {
+                if delegate != nil && msg![env; delegate respondsToSelector:sel] {
+                    () = msg![env; delegate audioPlayerDidFinishPlaying:av_audio_player successfully:true];
+                }
+            }
         } else {
             if number_of_loops > 0 {
                 env.objc

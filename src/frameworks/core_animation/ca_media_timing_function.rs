@@ -58,13 +58,16 @@ impl CAMediaTimingFunctionHostObject {
         // My math is kinda rusty so i couldnt solve the equation
         // but a quick google search yielded me people "solving" it
         // by brute forcing it through binary search so... ah well
+        // Out-of-range or NaN input (e.g. a zero-duration animation) used to
+        // loop forever and freeze the app; clamp it and bound the search
+        // (bisection reaches f32 precision well within 64 steps).
+        let input = if input.is_nan() { 1.0 } else { input.clamp(0.0, 1.0) };
         let mut lower = 0.0;
         let mut upper = 1.0;
-        let mut t;
-        let mut x;
-        loop {
+        let mut t = 0.5;
+        for _ in 0..64 {
             t = (upper + lower) / 2.0;
-            x = self.coord_in_curve(t, 0);
+            let x = self.coord_in_curve(t, 0);
             if (x - input).abs() < f32::EPSILON {
                 break;
             }
@@ -152,6 +155,19 @@ pub const CLASSES: ClassExports = objc_classes! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_out_of_range_input_terminates() {
+        // Used to spin forever (froze Car Escape 1-4 on scene changes).
+        let ease = CAMediaTimingFunctionHostObject {
+            control_points: [[0.42, 0.0], [0.58, 1.0]],
+        };
+        for input in [f32::NAN, -0.5, 1.5, f32::INFINITY, 0.999_999_9] {
+            let y = ease.solve_for_input(input);
+            assert!(y.is_finite() && (-0.01..=1.01).contains(&y), "{input} -> {y}");
+        }
+        assert!((ease.solve_for_input(1.5) - 1.0).abs() < 0.001);
+    }
 
     #[test]
     fn test_linear_solve_for_input() {

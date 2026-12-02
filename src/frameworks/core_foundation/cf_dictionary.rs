@@ -256,7 +256,25 @@ pub const CONSTANTS: ConstantExports = &[
     ),
 ];
 
+fn CFDictionaryCreate(
+    env: &mut Environment,
+    allocator: CFAllocatorRef,
+    keys: ConstPtr<ConstVoidPtr>,
+    values: ConstPtr<ConstVoidPtr>,
+    count: CFIndex,
+    key_callbacks: ConstPtr<CFDictionaryKeyCallBacks>,
+    value_callbacks: ConstPtr<CFDictionaryValueCallBacks>,
+) -> CFDictionaryRef {
+    let dict = CFDictionaryCreateMutable(env, allocator, 0, key_callbacks, value_callbacks);
+    for i in 0..count as u32 {
+        let (k, v) = (env.mem.read(keys + i), env.mem.read(values + i));
+        CFDictionarySetValue(env, dict, k, v);
+    }
+    dict
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(CFDictionaryCreate(_, _, _, _, _, _)),
     export_c_func!(CFDictionaryCreateMutable(_, _, _, _)),
     export_c_func!(CFDictionaryAddValue(_, _, _)),
     export_c_func!(CFDictionarySetValue(_, _, _)),

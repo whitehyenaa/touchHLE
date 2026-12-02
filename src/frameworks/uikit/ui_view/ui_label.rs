@@ -7,7 +7,8 @@
 
 use crate::frameworks::core_graphics::cg_context::CGContextSetRGBFillColor;
 use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
-use crate::frameworks::foundation::ns_string::get_static_str;
+use crate::frameworks::foundation::ns_string::{from_rust_string, get_static_str, to_rust_string};
+use crate::Environment;
 use crate::frameworks::foundation::NSInteger;
 use crate::frameworks::uikit::ui_color;
 use crate::frameworks::uikit::ui_font::{
@@ -17,7 +18,7 @@ use crate::frameworks::uikit::ui_font::{
 use crate::frameworks::uikit::ui_graphics::UIGraphicsGetCurrentContext;
 use crate::objc::{
     id, impl_HostObject_with_superclass, msg, msg_class, msg_super, nil, objc_classes, release,
-    retain, todo_objc_setter, ClassExports, NSZonePtr,
+    retain, autorelease, todo_objc_setter, ClassExports, NSZonePtr,
 };
 
 type UIBaselineAdjustment = NSInteger;
@@ -33,8 +34,61 @@ pub struct UILabelHostObject {
     text_alignment: UITextAlignment,
     line_break_mode: UILineBreakMode,
     number_of_lines: NSInteger,
+    adjusts_font_size: bool,
+    minimum_font_size: CGFloat,
 }
 impl_HostObject_with_superclass!(UILabelHostObject);
+
+/// Fit single-line text into `width` like UIKit: shrink the font (if
+/// adjustsFontSizeToFitWidth) down to `min_size`, then tail-truncate with
+/// an ellipsis (or just cut, for clip/wrap modes). Returns (text, font).
+fn fit_single_line(
+    env: &mut Environment,
+    text: id,
+    font: id,
+    width: CGFloat,
+    adjusts: bool,
+    min_size: CGFloat,
+    mode: UILineBreakMode,
+) -> (id, id) {
+    fn measure(env: &mut Environment, t: id, f: id) -> CGFloat {
+        let size: CGSize = msg![env; t sizeWithFont:f];
+        size.width
+    }
+    let full = measure(env, text, font);
+    if full <= width || width <= 0.0 {
+        return (text, font);
+    }
+    let mut font = font;
+    if adjusts {
+        let size: CGFloat = msg![env; font pointSize];
+        // iOS treats minimumFontSize 0 as "no limit"; keep text legible.
+        let floor = if min_size > 0.0 { min_size } else { (size * 0.5).max(6.0) };
+        let target = (size * width / full).max(floor).floor();
+        font = msg![env; font fontWithSize:target];
+        if measure(env, text, font) <= width {
+            return (text, font);
+        }
+    }
+    let chars: Vec<char> = to_rust_string(env, text).chars().collect();
+    let ellipsis = if matches!(mode, 3..=5) { "…" } else { "" };
+    let make = |n: usize| chars[..n].iter().collect::<String>().trim_end().to_string() + ellipsis;
+    // Binary search the longest prefix that fits with the ellipsis.
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let cand = from_rust_string(env, make(mid));
+        let w = measure(env, cand, font);
+        release(env, cand);
+        if w <= width {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+    }
+    let fitted = from_rust_string(env, make(lo));
+    (autorelease(env, fitted), font)
+}
 impl Default for UILabelHostObject {
     fn default() -> Self {
         UILabelHostObject {
@@ -45,6 +99,8 @@ impl Default for UILabelHostObject {
             text_alignment: UITextAlignmentLeft,
             line_break_mode: UILineBreakModeTailTruncation,
             number_of_lines: 1,
+            adjusts_font_size: false,
+            minimum_font_size: 0.0,
         }
     }
 }
@@ -63,8 +119,35 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)initWithCoder:(id)coder {
     let this: id = msg_super![env; this initWithCoder:coder];
 
-    // TODO: Decode other property values from the coder
-    () = msg![env; this setFont:nil];
+    let key = get_static_str(env, "UIFont");
+    let font: id = msg![env; coder decodeObjectForKey:key];
+    () = msg![env; this setFont:font];
+
+    let key = get_static_str(env, "UITextAlignment");
+    let alignment: NSInteger = msg![env; coder decodeIntegerForKey:key];
+    env.objc.borrow_mut::<UILabelHostObject>(this).text_alignment = alignment as _;
+
+    let key = get_static_str(env, "UINumberOfLines");
+    let has_lines: bool = msg![env; coder containsValueForKey:key];
+    if has_lines {
+        let lines: NSInteger = msg![env; coder decodeIntegerForKey:key];
+        env.objc.borrow_mut::<UILabelHostObject>(this).number_of_lines = lines;
+    }
+
+    let key = get_static_str(env, "UILineBreakMode");
+    let has_mode: bool = msg![env; coder containsValueForKey:key];
+    if has_mode {
+        let mode: NSInteger = msg![env; coder decodeIntegerForKey:key];
+        env.objc.borrow_mut::<UILabelHostObject>(this).line_break_mode = mode as _;
+    }
+
+    let key = get_static_str(env, "UIAdjustsFontSizeToFit");
+    let adjusts: bool = msg![env; coder decodeBoolForKey:key];
+    let key = get_static_str(env, "UIMinimumFontSize");
+    let min_size: CGFloat = msg![env; coder decodeFloatForKey:key];
+    let host = env.objc.borrow_mut::<UILabelHostObject>(this);
+    host.adjusts_font_size = adjusts;
+    host.minimum_font_size = min_size;
 
     let key_ns_string = get_static_str(env, "UIText");
     let text: id = msg![env; coder decodeObjectForKey:key_ns_string];
@@ -111,6 +194,8 @@ pub const CLASSES: ClassExports = objc_classes! {
         text_alignment: _,
         line_break_mode: _,
         number_of_lines: _,
+        adjusts_font_size: _,
+        minimum_font_size: _,
     } = env.objc.borrow(this);
     release(env, text);
     release(env, font);
@@ -157,14 +242,28 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (bool)adjustsFontSizeToFitWidth {
-    false // default value
+    env.objc.borrow::<UILabelHostObject>(this).adjusts_font_size
 }
 - (())setAdjustsFontSizeToFitWidth:(bool)adjusts {
-    assert!(!adjusts); // TODO
+    env.objc.borrow_mut::<UILabelHostObject>(this).adjusts_font_size = adjusts;
+    () = msg![env; this setNeedsDisplay];
 }
-
 - (())setMinimumFontSize:(CGFloat)size {
-    todo_objc_setter!(this, size);
+    env.objc.borrow_mut::<UILabelHostObject>(this).minimum_font_size = size;
+}
+- (CGFloat)minimumFontSize {
+    env.objc.borrow::<UILabelHostObject>(this).minimum_font_size
+}
+// iOS 6; ponytail: letter spacing is never tightened, only font size.
+- (())setAdjustsLetterSpacingToFitWidth:(bool)_adjusts {}
+- (bool)adjustsLetterSpacingToFitWidth { false }
+- (CGFloat)minimumScaleFactor { 0.0 }
+- (())setMinimumScaleFactor:(CGFloat)factor {
+    if factor > 0.0 {
+        let font = env.objc.borrow::<UILabelHostObject>(this).font;
+        let size: CGFloat = if font == nil { 17.0 } else { msg![env; font pointSize] };
+        env.objc.borrow_mut::<UILabelHostObject>(this).minimum_font_size = size * factor;
+    }
 }
 
 - (id)textColor {
@@ -255,6 +354,8 @@ pub const CLASSES: ClassExports = objc_classes! {
         text_alignment,
         line_break_mode,
         number_of_lines,
+        adjusts_font_size,
+        minimum_font_size,
     } = env.objc.borrow_mut(this);
 
     let (r, g, b, a) = ui_color::get_rgba(&env.objc, text_color);
@@ -263,6 +364,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     // TODO: handle line counts other than 0 and 1 properly. 0 = unlimited
     // (note the log message in setNumberOfLines:)
     let single_line = number_of_lines == 1;
+    let (text, font) = if single_line && text != nil {
+        fit_single_line(env, text, font, bounds.size.width, adjusts_font_size, minimum_font_size, line_break_mode)
+    } else {
+        (text, font)
+    };
 
     let calculated_size: CGSize = if single_line {
         msg![env; text sizeWithFont:font]

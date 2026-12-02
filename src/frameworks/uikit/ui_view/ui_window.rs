@@ -22,7 +22,7 @@ use crate::frameworks::uikit::ui_device::{
     UIDeviceOrientationLandscapeLeft, UIDeviceOrientationLandscapeRight,
     UIDeviceOrientationPortraitUpsideDown,
 };
-use crate::objc::{id, msg, msg_class, msg_super, nil, objc_classes, ClassExports};
+use crate::objc::{id, msg, msg_class, msg_super, nil, objc_classes, release, retain, ClassExports};
 
 #[derive(Default)]
 pub struct State {
@@ -33,6 +33,11 @@ pub struct State {
     /// The most recent window which received `makeKeyAndVisible` message.
     /// Non-retaining!
     pub key_window: Option<id>,
+    /// `rootViewController` per window (iOS 4+). Retaining.
+    pub root_view_controllers: std::collections::HashMap<id, id>,
+    /// presenting view controller -> presented (iOS 5 presentation). Retains
+    /// the presented controller.
+    pub presented_view_controllers: std::collections::HashMap<id, id>,
 }
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -86,6 +91,9 @@ pub const CLASSES: ClassExports = objc_classes! {
             env.framework_state.uikit.ui_view.ui_window.key_window = None;
         }
     }
+    if let Some(vc) = env.framework_state.uikit.ui_view.ui_window.root_view_controllers.remove(&this) {
+        release(env, vc);
+    }
     let list = &mut env.framework_state.uikit.ui_view.ui_window.windows;
     let idx = list.iter().position(|&w| w == this).unwrap();
     list.remove(idx);
@@ -128,6 +136,25 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     // TODO: post UIWindowDidBecomeVisibleNotification
     () = msg![env; this setHidden:false];
+}
+
+- (id)rootViewController {
+    env.framework_state.uikit.ui_view.ui_window.root_view_controllers.get(&this).copied().unwrap_or(nil)
+}
+- (())setRootViewController:(id)vc {
+    retain(env, vc);
+    let old = env.framework_state.uikit.ui_view.ui_window.root_view_controllers.insert(this, vc);
+    if let Some(old) = old {
+        let old_view: id = msg![env; old view];
+        () = msg![env; old_view removeFromSuperview];
+        release(env, old);
+    }
+    if vc != nil {
+        let view: id = msg![env; vc view];
+        let bounds: CGRect = msg![env; this bounds];
+        () = msg![env; view setFrame:bounds];
+        () = msg![env; this addSubview:view];
+    }
 }
 
 // We only model the single main screen

@@ -23,6 +23,8 @@ use crate::objc::messages::ThreadInitializer;
 use crate::MutexId;
 use std::collections::HashMap;
 
+mod arc;
+pub mod blocks;
 mod classes;
 mod messages;
 mod methods;
@@ -36,24 +38,31 @@ pub use messages::{
     autorelease, msg, msg_class, msg_send, msg_send_no_initialize, msg_send_no_type_checking,
     msg_send_super2, msg_super, objc_super, release, retain,
 };
+pub use classes::class_getMethodImplementation;
 pub use methods::{HostIMP, IMP};
 pub use objects::{
-    id, impl_HostObject_with_superclass, nil, AnyHostObject, HostObject, TrivialHostObject,
+    dispose, id, impl_HostObject_with_superclass, nil, AnyHostObject, HostObject, TrivialHostObject,
 };
 pub use properties::todo_objc_setter;
 pub use selectors::{selector, SEL};
 
-use crate::mem::ConstVoidPtr;
-use crate::Environment;
+use arc::*;
+use blocks::{_Block_copy, _Block_object_assign, _Block_object_dispose, _Block_release};
 use classes::{
-    class_getInstanceSize, class_getMethodImplementation, class_getProperty, class_getSuperclass,
-    class_replaceMethod, objc_getClass, ClassHostObject, FakeClass, UnimplementedClass,
+    class_conformsToProtocol, class_getInstanceSize, class_getName, class_getProperty,
+    class_getSuperclass, class_replaceMethod, objc_getClass, objc_getMetaClass, objc_lookUpClass,
+    object_getClassName, sel_getName, ClassHostObject, FakeClass, NSStringFromProtocol,
+    UnimplementedClass, class_copyPropertyList, property_getName, property_getAttributes,
+    property_copyAttributeValue,
 };
 pub(crate) use messages::objc_msgSend;
 use messages::{objc_msgSendSuper2, objc_msgSend_stret, MsgSendSignature, MsgSendSuperSignature};
 use methods::method_list_t;
 use objects::{objc_object, object_getClass, HostObjectEntry};
-use properties::{ivar_list_t, objc_copyStruct, objc_getProperty, objc_setProperty};
+use properties::{
+    ivar_list_t, objc_copyStruct, objc_getProperty, objc_setProperty, objc_setProperty_atomic,
+    objc_setProperty_atomic_copy, objc_setProperty_nonatomic, objc_setProperty_nonatomic_copy,
+};
 use selectors::sel_registerName;
 use synchronization::{objc_sync_enter, objc_sync_exit};
 
@@ -72,6 +81,8 @@ pub struct ObjC {
     ///
     /// If an object isn't in this map, we will consider it not to exist.
     objects: HashMap<id, HostObjectEntry>,
+    /// ARC zeroing weak references: object -> guest locations pointing to it.
+    weak_refs: HashMap<id, Vec<crate::mem::MutPtr<id>>>,
 
     /// Known classes.
     ///
@@ -95,6 +106,7 @@ impl ObjC {
         ObjC {
             selectors: HashMap::new(),
             objects: HashMap::new(),
+            weak_refs: HashMap::new(),
             classes: HashMap::new(),
             sync_mutexes: HashMap::new(),
             initializer_threads: HashMap::new(),
@@ -106,8 +118,8 @@ impl ObjC {
 pub const DYLIB: HostDylib = HostDylib {
     path: "/usr/lib/libobjc.A.dylib",
     aliases: &["/usr/lib/libobjc.dylib"],
-    class_exports: &[],
-    constant_exports: &[CONSTANTS],
+    class_exports: &[blocks::CLASSES],
+    constant_exports: &[CONSTANTS, blocks::CONSTANTS],
     function_exports: &[FUNCTIONS],
 };
 
@@ -118,21 +130,6 @@ const CONSTANTS: ConstantExports = &[
     ("__objc_empty_vtable", HostConstant::NullPtr),
     ("__objc_empty_cache", HostConstant::NullPtr),
 ];
-
-/// Block support is iOS 4+, but it seems like Block Runtime Helpers
-/// could still be called on even if minimal iOS version is set to 3.x?
-///
-/// ref. <https://clang.llvm.org/docs/Block-ABI-Apple.html#runtime-helper-functions>
-fn _Block_object_dispose(_env: &mut Environment, object: ConstVoidPtr, flags: i32) {
-    // `BLOCK_FIELD_IS_BYREF` flag defines an on stack structure holding
-    // the __block variable. It is _probably_ safe to ignore.
-    // TODO: properly implement for block support
-    assert!(flags == 8); // BLOCK_FIELD_IS_BYREF
-    log!(
-        "Warning: Ignoring _Block_object_dispose({:?}, BLOCK_FIELD_IS_BYREF)",
-        object
-    );
-}
 
 const FUNCTIONS: FunctionExports = &[
     export_c_func!(class_getInstanceSize(_)),
@@ -146,10 +143,47 @@ const FUNCTIONS: FunctionExports = &[
     export_c_func!(objc_getClass(_)),
     export_c_func!(objc_getProperty(_, _, _, _)),
     export_c_func!(objc_setProperty(_, _, _, _, _, _)),
+    export_c_func!(objc_setProperty_nonatomic(_, _, _, _)),
+    export_c_func!(objc_setProperty_nonatomic_copy(_, _, _, _)),
+    export_c_func!(objc_setProperty_atomic(_, _, _, _)),
+    export_c_func!(objc_setProperty_atomic_copy(_, _, _, _)),
+    export_c_func!(objc_lookUpClass(_)),
+    export_c_func!(objc_getMetaClass(_)),
+    export_c_func!(class_getName(_)),
+    export_c_func!(object_getClassName(_)),
+    export_c_func!(sel_getName(_)),
+    export_c_func!(class_conformsToProtocol(_, _)),
+    export_c_func!(NSStringFromProtocol(_)),
+    export_c_func!(class_copyPropertyList(_, _)),
+    export_c_func!(property_getName(_)),
+    export_c_func!(property_getAttributes(_)),
+    export_c_func!(property_copyAttributeValue(_, _)),
     export_c_func!(objc_copyStruct(_, _, _, _, _)),
     export_c_func!(objc_sync_enter(_)),
     export_c_func!(objc_sync_exit(_)),
     export_c_func!(object_getClass(_)),
     export_c_func!(sel_registerName(_)),
+    export_c_func!(_Block_copy(_)),
+    export_c_func!(_Block_release(_)),
+    export_c_func!(_Block_object_assign(_, _, _)),
     export_c_func!(_Block_object_dispose(_, _)),
+    export_c_func!(objc_retain(_)),
+    export_c_func!(objc_release(_)),
+    export_c_func!(objc_autorelease(_)),
+    export_c_func!(objc_retainAutorelease(_)),
+    export_c_func!(objc_autoreleaseReturnValue(_)),
+    export_c_func!(objc_retainAutoreleaseReturnValue(_)),
+    export_c_func!(objc_retainAutoreleasedReturnValue(_)),
+    export_c_func!(objc_storeStrong(_, _)),
+    export_c_func!(objc_retainBlock(_)),
+    export_c_func!(objc_autoreleasePoolPush()),
+    export_c_func!(objc_autoreleasePoolPop(_)),
+    export_c_func!(objc_initWeak(_, _)),
+    export_c_func!(objc_storeWeak(_, _)),
+    export_c_func!(objc_loadWeakRetained(_)),
+    export_c_func!(objc_loadWeak(_)),
+    export_c_func!(objc_copyWeak(_, _)),
+    export_c_func!(objc_moveWeak(_, _)),
+    export_c_func!(objc_destroyWeak(_)),
+    export_c_func!(objc_enumerationMutation(_)),
 ];

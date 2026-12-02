@@ -41,6 +41,19 @@ pub(super) struct ArrayHostObject {
 }
 impl HostObject for ArrayHostObject {}
 
+/// `from_vec` always builds an immutable array; when a factory method is sent
+/// to a subclass (e.g. `[NSMutableArray arrayWithObject:]`), re-create it as
+/// that class. Consumes and returns a +1 reference.
+fn as_receiver_class(env: &mut Environment, class: Class, array: id) -> id {
+    if class == env.objc.get_known_class("NSArray", &mut env.mem) {
+        return array;
+    }
+    let new: id = msg![env; class alloc];
+    let new: id = msg![env; new initWithArray:array];
+    release(env, array);
+    new
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -86,6 +99,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     retain(env, object);
     let objects = vec![object];
     let array = from_vec(env, objects);
+    let array = as_receiver_class(env, this, array);
     autorelease(env, array)
 }
 + (id)arrayWithObjects:(id)first_obj, ...args {
@@ -106,6 +120,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         objects
     };
     let array = from_vec(env, objects);
+    let array = as_receiver_class(env, this, array);
     autorelease(env, array)
 }
 + (id)arrayWithObjects:(ConstPtr<id>)objects_ptr count:(NSUInteger)count {
@@ -115,6 +130,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 // These probably comes from some category related to plists.
+- (id)objectAtIndexedSubscript:(NSUInteger)index {
+    msg![env; this objectAtIndex:index]
+}
+
 - (id)initWithContentsOfFile:(id)path { // NSString*
     release(env, this);
     let path = ns_string::to_rust_string(env, path);
@@ -164,6 +183,20 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
     NSNotFound as NSUInteger
 }
+- (id)filteredArrayUsingPredicate:(id)predicate { // NSPredicate*
+    let res: id = msg_class![env; NSMutableArray new];
+    let count: NSUInteger = msg![env; this count];
+    for i in 0..count {
+        let obj: id = msg![env; this objectAtIndex:i];
+        if super::ns_predicate::evaluate_with_object(env, predicate, obj) {
+            () = msg![env; res addObject:obj];
+        }
+    }
+    let imm: id = msg![env; res copy];
+    release(env, res);
+    autorelease(env, imm)
+}
+
 - (bool)containsObject:(id)object {
     let idx: NSUInteger = msg![env; this indexOfObject:object];
     idx != NSNotFound as NSUInteger
@@ -205,6 +238,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, res_imm)
 }
 
+- (id)sortedArrayUsingSelector:(SEL)comparator {
+    let new = msg![env; this mutableCopy];
+    () = msg![env; new sortUsingSelector:comparator];
+    autorelease(env, new)
+}
+
 - (id)sortedArrayUsingFunction:(GuestFunction)comparator
                        context:(MutVoidPtr)context {
     let array = msg![env; this mutableCopy];
@@ -212,6 +251,70 @@ pub const CLASSES: ClassExports = objc_classes! {
     let array_imm = msg![env; array copy];
     release(env, array);
     autorelease(env, array_imm)
+}
+
+// Block-based API (iOS 4+). Blocks get (obj, idx, BOOL *stop).
+- (())enumerateObjectsUsingBlock:(id)block {
+    () = msg![env; this enumerateObjectsWithOptions:0u32 usingBlock:block];
+}
+- (())enumerateObjectsWithOptions:(NSUInteger)opts usingBlock:(id)block {
+    let count: NSUInteger = msg![env; this count];
+    let f = crate::objc::blocks::block_invoke_fn(env, block);
+    let stop: MutPtr<u8> = env.mem.alloc_and_write(0u8);
+    let reverse = opts & 2 != 0; // NSEnumerationReverse
+    for n in 0..count {
+        let i = if reverse { count - 1 - n } else { n };
+        let obj: id = msg![env; this objectAtIndex:i];
+        let () = f.call_from_host(env, (block, obj, i, stop));
+        if env.mem.read(stop) != 0 {
+            break;
+        }
+    }
+    env.mem.free(stop.cast());
+}
+- (NSUInteger)indexOfObjectPassingTest:(id)block {
+    let count: NSUInteger = msg![env; this count];
+    let f = crate::objc::blocks::block_invoke_fn(env, block);
+    let stop: MutPtr<u8> = env.mem.alloc_and_write(0u8);
+    let mut found = NSNotFound as NSUInteger;
+    for i in 0..count {
+        let obj: id = msg![env; this objectAtIndex:i];
+        let hit: bool = f.call_from_host(env, (block, obj, i, stop));
+        if hit {
+            found = i;
+            break;
+        }
+        if env.mem.read(stop) != 0 {
+            break;
+        }
+    }
+    env.mem.free(stop.cast());
+    found
+}
+- (id)sortedArrayUsingComparator:(id)block {
+    let count: NSUInteger = msg![env; this count];
+    let f = crate::objc::blocks::block_invoke_fn(env, block);
+    let mut v: Vec<id> = (0..count).map(|i| msg![env; this objectAtIndex:i]).collect();
+    // ponytail: stable insertion sort (O(n^2)); Rust's sort may panic on an
+    // inconsistent guest comparator.
+    for i in 1..v.len() {
+        let mut j = i;
+        while j > 0 {
+            let r: NSComparisonResult = f.call_from_host(env, (block, v[j - 1], v[j]));
+            if r <= 0 {
+                break;
+            }
+            v.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+    let new: id = msg_class![env; NSMutableArray new];
+    for obj in v {
+        () = msg![env; new addObject:obj];
+    }
+    let imm: id = msg![env; new copy];
+    release(env, new);
+    autorelease(env, imm)
 }
 
 - (NSUInteger)hash {
@@ -297,6 +400,15 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 // These probably comes from some category related to plists.
+- (())setObject:(id)object atIndexedSubscript:(NSUInteger)index {
+    let count: NSUInteger = msg![env; this count];
+    if index == count {
+        () = msg![env; this addObject:object];
+    } else {
+        () = msg![env; this replaceObjectAtIndex:index withObject:object];
+    }
+}
+
 - (id)initWithContentsOfFile:(id)path { // NSString*
     release(env, this);
     let path = ns_string::to_rust_string(env, path);
@@ -406,7 +518,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         release(env, object);
     }
 
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 // NSMutableCopying implementation
@@ -461,12 +573,6 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, res)
 }
 
-- (id)sortedArrayUsingSelector:(SEL)comparator {
-    let new = msg![env; this mutableCopy];
-    () = msg![env; new sortUsingSelector:comparator];
-    autorelease(env, new)
-}
-
 @end
 
 // Special variant for use by CFArray with NULL callbacks: objects aren't
@@ -474,7 +580,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 @implementation _touchHLE_NSArray_non_retaining: _touchHLE_NSArray
 
 - (())dealloc {
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end
@@ -489,7 +595,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let host_obj = env.objc.borrow::<ObjectEnumeratorHostObject>(this);
     release(env, host_obj.array);
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end
@@ -562,7 +668,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         release(env, object);
     }
 
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 - (())makeObjectsPerformSelector:(SEL)sel {
@@ -742,7 +848,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 @implementation _touchHLE_NSMutableArray_non_retaining: _touchHLE_NSMutableArray
 
 - (())dealloc {
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 - (())addObject:(id)object {

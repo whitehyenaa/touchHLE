@@ -25,9 +25,10 @@ use crate::frameworks::foundation::ns_keyed_archiver::{
 use crate::fs::GuestPath;
 use crate::mem::{ConstPtr, MutPtr, Ptr, SafeRead};
 use crate::objc::{
-    autorelease, id, msg, msg_class, nil, objc_classes, release, retain, Class, ClassExports,
-    HostObject, NSZonePtr,
+    autorelease, id, msg, msg_class, msg_send, nil, objc_classes, release, retain, Class,
+    ClassExports, HostObject, NSZonePtr, SEL,
 };
+use super::{NSComparisonResult, NSOrderedDescending};
 use crate::{impl_HostObject_with_superclass, Environment};
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -398,6 +399,13 @@ pub const CLASSES: ClassExports = objc_classes! {
     assert_ne!(key, nil); // TODO: raise proper exception
 
     let new_dict = dict_from_keys_and_objects(env, &[(key, object)]);
+    // Re-create as the receiver class, e.g. NSMutableDictionary.
+    if this != env.objc.get_known_class("NSDictionary", &mut env.mem) {
+        let copy: id = msg![env; this alloc];
+        let copy: id = msg![env; copy initWithDictionary:new_dict];
+        release(env, new_dict);
+        return autorelease(env, copy);
+    }
     autorelease(env, new_dict)
 }
 
@@ -426,10 +434,48 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, new_dict)
 }
 
+// Used by `@{...}` literals.
++ (id)dictionaryWithObjects:(crate::mem::ConstPtr<id>)objects
+                    forKeys:(crate::mem::ConstPtr<id>)keys
+                      count:(NSUInteger)count {
+    let objects: id = msg_class![env; NSArray arrayWithObjects:objects count:count];
+    let keys: id = msg_class![env; NSArray arrayWithObjects:keys count:count];
+    msg![env; this dictionaryWithObjects:objects forKeys:keys]
+}
+
 + (id)dictionaryWithDictionary:(id)dict { // NSDictionary*
     let new_dict: id = msg![env; this alloc];
     let new_dict: id = msg![env; new_dict initWithDictionary:dict];
     autorelease(env, new_dict)
+}
+
+- (id)objectForKeyedSubscript:(id)key {
+    msg![env; this objectForKey:key]
+}
+
+- (id)keyEnumerator { // NSEnumerator*
+    let keys: id = msg![env; this allKeys];
+    msg![env; keys objectEnumerator]
+}
+
+// Block gets (key, obj, BOOL *stop).
+- (())enumerateKeysAndObjectsUsingBlock:(id)block {
+    () = msg![env; this enumerateKeysAndObjectsWithOptions:0u32 usingBlock:block];
+}
+- (())enumerateKeysAndObjectsWithOptions:(NSUInteger)_opts usingBlock:(id)block {
+    let keys: id = msg![env; this allKeys];
+    let count: NSUInteger = msg![env; keys count];
+    let f = crate::objc::blocks::block_invoke_fn(env, block);
+    let stop: MutPtr<u8> = env.mem.alloc_and_write(0u8);
+    for i in 0..count {
+        let key: id = msg![env; keys objectAtIndex:i];
+        let obj: id = msg![env; this objectForKey:key];
+        let () = f.call_from_host(env, (block, key, obj, stop));
+        if env.mem.read(stop) != 0 {
+            break;
+        }
+    }
+    env.mem.free(stop.cast());
 }
 
 - (id)init {
@@ -538,6 +584,37 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; this objectForKey:file_type_key]
 }
 
+- (id)keysSortedByValueUsingSelector:(SEL)comparator {
+    let keys: id = msg![env; this allKeys];
+    let count: NSUInteger = msg![env; keys count];
+    let mut pairs: Vec<(id, id)> = (0..count)
+        .map(|i| {
+            let key: id = msg![env; keys objectAtIndex:i];
+            let value: id = msg![env; this objectForKey:key];
+            (key, value)
+        })
+        .collect();
+    // Stable insertion sort; dictionaries here are small.
+    for i in 1..pairs.len() {
+        let mut j = i;
+        while j > 0 {
+            let res: NSComparisonResult = msg_send(env, (pairs[j - 1].1, comparator, pairs[j].1));
+            if res != NSOrderedDescending {
+                break;
+            }
+            pairs.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+    let res: id = msg_class![env; NSMutableArray new];
+    for (key, _) in pairs {
+        () = msg![env; res addObject:key];
+    }
+    let imm: id = msg![env; res copy];
+    release(env, res);
+    autorelease(env, imm)
+}
+
 @end
 
 // NSMutableDictionary is an abstract class. A subclass must provide everything
@@ -562,6 +639,14 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 // These probably comes from some category related to plists.
+- (())setObject:(id)object forKeyedSubscript:(id)key {
+    if object == nil {
+        () = msg![env; this removeObjectForKey:key];
+    } else {
+        () = msg![env; this setObject:object forKey:key];
+    }
+}
+
 - (id)initWithContentsOfFile:(id)path { // NSString*
     release(env, this);
     let path = ns_string::to_rust_string(env, path);
@@ -607,7 +692,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     std::mem::take(env.objc.borrow_mut::<DictionaryHostObject>(this)).release(env);
 
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 - (id)initWithObjectsAndKeys:(id)first_object, ...dots {
@@ -703,7 +788,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     std::mem::take(env.objc.borrow_mut::<DictionaryHostObject>(this)).release(env);
 
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 - (id)initWithObjectsAndKeys:(id)first_object, ...dots {
@@ -797,10 +882,12 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())setObject:(id)object
          forKey:(id)key {
-    // TODO: raise NSInvalidArgumentException
-    assert_ne!(object, nil);
-    // TODO: raise NSInvalidArgumentException
-    assert_ne!(key, nil);
+    // Real iOS raises NSInvalidArgumentException. Here nil usually comes from a
+    // faked SDK class, so skip the insert rather than crash.
+    if object == nil || key == nil {
+        log!("Ignoring [(NSMutableDictionary*){:?} setObject:{:?} forKey:{:?}] with nil", this, object, key);
+        return;
+    }
     let mut host_obj: DictionaryHostObject = std::mem::take(env.objc.borrow_mut(this));
     host_obj.insert(env, key, object, /* copy_key: */ true);
     *env.objc.borrow_mut(this) = host_obj;
@@ -901,7 +988,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())dealloc {
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 - (id)initWithObjectsAndKeys:(id)_first_object, ..._dots {

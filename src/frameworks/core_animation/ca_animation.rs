@@ -215,7 +215,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         release(env, timing_function);
     }
 
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end

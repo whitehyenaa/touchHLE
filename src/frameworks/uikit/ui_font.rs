@@ -9,9 +9,9 @@ use super::ui_graphics::UIGraphicsGetCurrentContext;
 use crate::font::{Font, TextAlignment, WrapMode};
 use crate::frameworks::core_graphics::cg_bitmap_context::CGBitmapContextDrawer;
 use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
-use crate::frameworks::foundation::ns_string::to_rust_string;
+use crate::frameworks::foundation::ns_string::{get_static_str, to_rust_string};
 use crate::frameworks::foundation::NSInteger;
-use crate::objc::{autorelease, id, msg, objc_classes, ClassExports, HostObject};
+use crate::objc::{autorelease, id, msg, nil, objc_classes, ClassExports, HostObject};
 use crate::Environment;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -96,6 +96,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 @implementation UIFont: NSObject
 
 // Values are checked against iPhone 3GS, iOS 4.0.1
++ (id)allocWithZone:(crate::objc::NSZonePtr)_zone {
+    let host_object = Box::new(UIFontHostObject { size: 17.0, kind: FontKind::SansRegular });
+    env.objc.alloc_object(this, host_object, &mut env.mem)
+}
+
 + (CGFloat)labelFontSize {
     17.0
 }
@@ -147,6 +152,56 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, new)
 }
 
+// NSCoding (nibs). Keys: UIFontName, UIFontPointSize, UISystemFont,
+// UIFontTraits (1 = italic, 2 = bold).
+- (id)initWithCoder:(id)coder {
+    let key = get_static_str(env, "UIFontPointSize");
+    let size: CGFloat = msg![env; coder decodeFloatForKey:key];
+    let key = get_static_str(env, "UISystemFont");
+    let system: bool = msg![env; coder decodeBoolForKey:key];
+    let key = get_static_str(env, "UIFontTraits");
+    let traits: NSInteger = msg![env; coder decodeIntegerForKey:key];
+    let key = get_static_str(env, "UIFontName");
+    let name: id = msg![env; coder decodeObjectForKey:key];
+    let name = if name == nil { String::new() } else { to_rust_string(env, name).to_string() };
+    let by_traits = match (traits & 2 != 0, traits & 1 != 0) {
+        (true, true) => FontKind::SansBoldItalic,
+        (true, false) => FontKind::SansBold,
+        (false, true) => FontKind::SansItalic,
+        (false, false) => FontKind::SansRegular,
+    };
+    let kind = if system { by_traits } else { get_equivalent_font(&name).unwrap_or(by_traits) };
+    let size = if size > 0.0 { size } else { 17.0 };
+    *env.objc.borrow_mut::<UIFontHostObject>(this) = UIFontHostObject { size, kind };
+    this
+}
+
+- (id)fontName {
+    let name = match env.objc.borrow::<UIFontHostObject>(this).kind {
+        FontKind::MonoRegular => "CourierNewPSMT",
+        FontKind::MonoBold => "CourierNewPS-BoldMT",
+        FontKind::MonoBoldItalic => "CourierNewPS-BoldItalicMT",
+        FontKind::MonoItalic => "CourierNewPS-ItalicMT",
+        FontKind::SansRegular => "Helvetica",
+        FontKind::SansBold => "Helvetica-Bold",
+        FontKind::SansBoldItalic => "Helvetica-BoldOblique",
+        FontKind::SansItalic => "Helvetica-Oblique",
+        FontKind::SerifRegular => "TimesNewRomanPSMT",
+        FontKind::SerifBold => "TimesNewRomanPS-BoldMT",
+        FontKind::SerifBoldItalic => "TimesNewRomanPS-BoldItalicMT",
+        FontKind::SerifItalic => "TimesNewRomanPS-ItalicMT",
+    };
+    crate::frameworks::foundation::ns_string::get_static_str(env, name)
+}
+- (id)familyName {
+    let name = match env.objc.borrow::<UIFontHostObject>(this).kind {
+        FontKind::MonoRegular | FontKind::MonoBold | FontKind::MonoBoldItalic | FontKind::MonoItalic => "Courier New",
+        FontKind::SerifRegular | FontKind::SerifBold | FontKind::SerifBoldItalic | FontKind::SerifItalic => "Times New Roman",
+        _ => "Helvetica",
+    };
+    crate::frameworks::foundation::ns_string::get_static_str(env, name)
+}
+
 - (CGFloat)ascender {
     let host_object = env.objc.borrow::<UIFontHostObject>(this);
     let font = env.framework_state.uikit.ui_font.get_font_by_kind(host_object.kind);
@@ -161,6 +216,17 @@ pub const CLASSES: ClassExports = objc_classes! {
     let host_object = env.objc.borrow::<UIFontHostObject>(this);
     let font = env.framework_state.uikit.ui_font.get_font_by_kind(host_object.kind);
     font.line_gap(host_object.size)
+}
+
+- (CGFloat)pointSize {
+    env.objc.borrow::<UIFontHostObject>(this).size
+}
+- (id)fontWithSize:(CGFloat)size {
+    let kind = env.objc.borrow::<UIFontHostObject>(this).kind;
+    let host_object = UIFontHostObject { size, kind };
+    let class = msg![env; this class];
+    let new = env.objc.alloc_object(class, Box::new(host_object), &mut env.mem);
+    autorelease(env, new)
 }
 
 - (CGFloat)lineHeight {
@@ -183,8 +249,9 @@ fn convert_line_break_mode(ui_mode: UILineBreakMode) -> WrapMode {
         UILineBreakModeCharacterWrap => WrapMode::Char,
         // TODO: support this properly; fake support is so that UILabel works,
         // which has this as its default line break mode
-        UILineBreakModeTailTruncation => WrapMode::Word,
-        _ => unimplemented!("TODO: line break mode {}", ui_mode),
+        // Multi-line text wraps by word in clip/truncation modes too; only
+        // the last line differs, and we don't truncate it.
+        _ => WrapMode::Word,
     }
 }
 
@@ -201,7 +268,8 @@ fn get_font<'a>(state: &'a mut State, kind: FontKind, text: &str) -> &'a Font {
         if (0x3000..=0x30FF).contains(&c) || // JA punctuation, kana
            (0xFF00..=0xFFEF).contains(&c) || // full-width/half-width chars
            (0x4e00..=0x9FA0).contains(&c) || // various kanji
-           (0x3400..=0x4DBF).contains(&c) { // more kanji
+           (0x3400..=0x4DBF).contains(&c) || // more kanji
+           (0x2190..=0x27BF).contains(&c) { // arrows, shapes, symbols (★☆)
             match kind {
                 // CJK has no italic equivalent
                 FontKind::MonoRegular | FontKind::MonoItalic | FontKind::SansRegular | FontKind::SansItalic | FontKind::SerifRegular | FontKind::SerifItalic => {
@@ -272,15 +340,18 @@ pub fn draw_font_glyph(
     fill_color: (f32, f32, f32, f32),
     clip_x: Option<Range<f32>>,
     clip_y: Option<Range<f32>>,
+    // The glyph was rasterized at `scale` times its point size, with its
+    // origin in scaled points; map it back to points for the drawer.
+    scale: f32,
 ) {
     let mut glyph_rect = {
         let (x, y) = raster_glyph.origin();
         let (width, height) = raster_glyph.dimensions();
         CGRect {
-            origin: CGPoint { x, y },
+            origin: CGPoint { x: x / scale, y: y / scale },
             size: CGSize {
-                width: width as f32,
-                height: height as f32,
+                width: width as f32 / scale,
+                height: height as f32 / scale,
             },
         }
     };
@@ -310,8 +381,8 @@ pub fn draw_font_glyph(
     for ((x, y), (tex_x, tex_y)) in drawer.iter_transformed_pixels(glyph_rect) {
         // TODO: bilinear sampling
         let coverage = raster_glyph.pixel_at((
-            (tex_x * glyph_rect.size.width - 0.5).round() as i32,
-            (tex_y * glyph_rect.size.height - 0.5).round() as i32,
+            (tex_x * glyph_rect.size.width * scale - 0.5).round() as i32,
+            (tex_y * glyph_rect.size.height * scale - 0.5).round() as i32,
         ));
         let (r, g, b, a) = fill_color;
         let (r, g, b, a) = (r * coverage, g * coverage, b * coverage, a * coverage);
@@ -345,12 +416,13 @@ pub fn draw_at_point(
 
     let mut drawer = CGBitmapContextDrawer::new(&env.objc, &mut env.mem, context);
     let fill_color = drawer.rgb_fill_color();
+    let s = drawer.scale();
 
     font.draw(
-        host_object.size,
+        host_object.size * s,
         text,
-        (point.x, point.y),
-        width_and_line_break_mode,
+        (point.x * s, point.y * s),
+        width_and_line_break_mode.map(|(w, mode)| (w * s, mode)),
         TextAlignment::Left,
         |raster_glyph| {
             draw_font_glyph(
@@ -359,6 +431,7 @@ pub fn draw_at_point(
                 fill_color,
                 clip_x.clone(),
                 /* clip_y: */ None,
+                s,
             )
         },
     );
@@ -389,6 +462,7 @@ pub fn draw_in_rect(
 
     let mut drawer = CGBitmapContextDrawer::new(&env.objc, &mut env.mem, context);
     let fill_color = drawer.rgb_fill_color();
+    let s = drawer.scale();
 
     let (origin_x_offset, alignment) = match alignment {
         UITextAlignmentLeft => (0.0, TextAlignment::Left),
@@ -398,10 +472,10 @@ pub fn draw_in_rect(
     };
 
     font.draw(
-        host_object.size,
+        host_object.size * s,
         text,
-        (rect.origin.x + origin_x_offset, rect.origin.y),
-        Some((rect.size.width, convert_line_break_mode(line_break_mode))),
+        ((rect.origin.x + origin_x_offset) * s, rect.origin.y * s),
+        Some((rect.size.width * s, convert_line_break_mode(line_break_mode))),
         alignment,
         |raster_glyph| {
             draw_font_glyph(
@@ -410,6 +484,7 @@ pub fn draw_in_rect(
                 fill_color,
                 /* clip_x: */ Some(rect.origin.x..(rect.origin.x + rect.size.width)),
                 /* clip_y: */ Some(rect.origin.y..(rect.origin.y + rect.size.height)),
+                s,
             )
         },
     );

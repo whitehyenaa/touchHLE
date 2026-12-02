@@ -9,10 +9,10 @@
 //! implementation. Here they are the same types.
 
 use super::cf_allocator::{kCFAllocatorDefault, CFAllocatorRef};
-use super::CFIndex;
+use super::{CFIndex, CFRange};
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::foundation::NSUInteger;
-use crate::mem::ConstVoidPtr;
+use crate::mem::{ConstPtr, ConstVoidPtr, MutPtr};
 use crate::objc::{id, msg, msg_class};
 use crate::Environment;
 
@@ -27,10 +27,40 @@ fn CFArrayCreateMutable(
     callbacks: ConstVoidPtr, // TODO, should be `const CFArrayCallBacks*`
 ) -> CFMutableArrayRef {
     assert!(allocator == kCFAllocatorDefault || env.mem.read(allocator).is_system_default()); // unimplemented
-    assert!(capacity == 0); // TODO: fixed capacity support
-    assert!(callbacks.is_null()); // TODO: support retaining etc
+    let _ = capacity; // only a hint
+    // ponytail: any callbacks are assumed to be kCFTypeArrayCallBacks (retain).
+    if callbacks.is_null() {
+        msg_class![env; _touchHLE_NSMutableArray_non_retaining new]
+    } else {
+        msg_class![env; NSMutableArray new]
+    }
+}
 
-    msg_class![env; _touchHLE_NSMutableArray_non_retaining new]
+fn CFArrayCreate(
+    env: &mut Environment,
+    allocator: CFAllocatorRef,
+    values: ConstPtr<id>,
+    count: CFIndex,
+    callbacks: ConstVoidPtr,
+) -> CFArrayRef {
+    let array = CFArrayCreateMutable(env, allocator, 0, callbacks);
+    for i in 0..count as u32 {
+        let value: id = env.mem.read(values + i);
+        () = msg![env; array addObject:value];
+    }
+    array
+}
+
+fn CFArrayGetValues(env: &mut Environment, array: CFArrayRef, range: CFRange, values: MutPtr<id>) {
+    for i in 0..range.length {
+        let idx = (range.location + i) as NSUInteger;
+        let value: id = msg![env; array objectAtIndex:idx];
+        env.mem.write(values + i as u32, value);
+    }
+}
+
+fn CFArrayRemoveAllValues(env: &mut Environment, array: CFMutableArrayRef) {
+    msg![env; array removeAllObjects]
 }
 
 fn CFArrayGetCount(env: &mut Environment, array: CFArrayRef) -> CFIndex {
@@ -56,6 +86,9 @@ fn CFArrayRemoveValueAtIndex(env: &mut Environment, array: CFMutableArrayRef, id
 
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFArrayCreateMutable(_, _, _)),
+    export_c_func!(CFArrayCreate(_, _, _, _)),
+    export_c_func!(CFArrayGetValues(_, _, _)),
+    export_c_func!(CFArrayRemoveAllValues(_)),
     export_c_func!(CFArrayGetCount(_)),
     export_c_func!(CFArrayGetValueAtIndex(_, _)),
     export_c_func!(CFArrayAppendValue(_, _)),

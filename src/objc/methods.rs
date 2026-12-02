@@ -204,6 +204,25 @@ impl ObjC {
         }
     }
 
+    /// Whether a guest class (or a superclass) declares adoption of the named
+    /// protocol. Host classes declare none (see `-conformsToProtocol:`).
+    pub fn class_declares_protocol(&self, class: Class, name: &str) -> bool {
+        let mut class = class;
+        while class != nil {
+            let Some(host) = self
+                .get_host_object(class)
+                .and_then(|h| h.as_any().downcast_ref::<ClassHostObject>())
+            else {
+                return false;
+            };
+            if host.protocols.iter().any(|p| p == name) {
+                return true;
+            }
+            class = host.superclass;
+        }
+        false
+    }
+
     /// Variant of `class_has_method` which doesn't account for inheritance.
     pub fn class_has_uninherited_method(&self, class: Class, sel: SEL) -> bool {
         let ClassHostObject { methods, .. } = self.borrow(class);

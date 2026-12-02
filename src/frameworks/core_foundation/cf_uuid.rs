@@ -11,7 +11,8 @@ use super::CFTypeRef;
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::foundation::ns_string::from_rust_string;
 use crate::objc::{objc_classes, ClassExports, HostObject};
-use crate::Environment;
+use crate::mem::SafeRead;
+use crate::{impl_GuestRet_for_large_struct, Environment};
 use uuid::Uuid;
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -56,7 +57,22 @@ fn CFUUIDCreateString(
     from_rust_string(env, uuid_str)
 }
 
+#[derive(Copy, Clone, Debug)]
+#[repr(C, packed)]
+pub struct CFUUIDBytes {
+    bytes: [u8; 16],
+}
+unsafe impl SafeRead for CFUUIDBytes {}
+impl_GuestRet_for_large_struct!(CFUUIDBytes);
+
+fn CFUUIDGetUUIDBytes(env: &mut Environment, uuid: CFUUIDRef) -> CFUUIDBytes {
+    CFUUIDBytes {
+        bytes: *env.objc.borrow::<CFUUIDHostObject>(uuid).uuid.as_bytes(),
+    }
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(CFUUIDGetUUIDBytes(_)),
     export_c_func!(CFUUIDCreate(_)),
     export_c_func!(CFUUIDCreateString(_, _)),
 ];

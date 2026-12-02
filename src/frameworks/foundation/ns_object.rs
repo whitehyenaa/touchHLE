@@ -22,8 +22,34 @@ use crate::libc::semaphore::{host_destroy_semaphore, sem_wait};
 use crate::mem::MutVoidPtr;
 use crate::objc::{
     autorelease, id, msg, msg_class, msg_send, msg_send_no_type_checking, nil, objc_classes,
-    retain, Class, ClassExports, NSZonePtr, ObjC, TrivialHostObject, SEL,
+    Class, ClassExports, NSZonePtr, ObjC, TrivialHostObject, SEL,
 };
+use crate::objc::{class_getMethodImplementation, IMP};
+
+/// `protocol` is a guest `protocol_t*` (its name is the second word).
+fn class_conforms(env: &mut crate::Environment, class: Class, protocol: MutVoidPtr) -> bool {
+    if protocol.is_null() {
+        return false;
+    }
+    let name_ptr: crate::mem::ConstPtr<u8> = env.mem.read((protocol.cast::<u32>() + 1).cast());
+    let name = env.mem.cstr_at_utf8(name_ptr).unwrap_or("").to_string();
+    if name == "NSObject" || env.objc.class_declares_protocol(class, &name) {
+        return true;
+    }
+    // ponytail: host classes don't record protocols; map the common
+    // Foundation ones to their key method. Add entries as apps need them.
+    let key = match name.as_str() {
+        "NSCopying" => "copyWithZone:",
+        "NSMutableCopying" => "mutableCopyWithZone:",
+        "NSCoding" => "encodeWithCoder:",
+        "NSFastEnumeration" => "countByEnumeratingWithState:objects:count:",
+        _ => return false,
+    };
+    match env.objc.lookup_selector(key) {
+        Some(sel) => env.objc.class_has_method(class, sel),
+        None => false,
+    }
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
@@ -58,12 +84,24 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (())release {
     // classes are not refcounted
 }
-+ (())autorelease {
-    // classes are not refcounted
++ (id)autorelease {
+    this // classes are not refcounted
 }
 
 + (bool)instancesRespondToSelector:(SEL)selector {
     env.objc.class_has_method(this, selector)
+}
+
++ (bool)conformsToProtocol:(MutVoidPtr)protocol {
+    class_conforms(env, this, protocol)
+}
+
++ (IMP)instanceMethodForSelector:(SEL)selector {
+    class_getMethodImplementation(env, this, selector)
+}
++ (IMP)methodForSelector:(SEL)selector {
+    let metaclass = ObjC::read_isa(this, &env.mem);
+    class_getMethodImplementation(env, metaclass, selector)
 }
 
 + (())cancelPreviousPerformRequestsWithTarget:(id)target selector:(SEL)selector object:(id)arg {
@@ -107,22 +145,25 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)retain {
     log_dbg!("[{:?} retain]", this);
     env.objc.increment_refcount(this);
+    trace_rc(env, this, "retain");
     this
 }
 - (())release {
     log_dbg!("[{:?} release]", this);
+    trace_rc(env, this, "release");
     if env.objc.decrement_refcount(this) {
         () = msg![env; this dealloc];
     }
 }
 - (id)autorelease {
+    trace_rc(env, this, "autorelease");
     () = msg_class![env; NSAutoreleasePool addObject:this];
     this
 }
 
 - (())dealloc {
     log_dbg!("[{:?} dealloc]", this);
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 - (Class)class {
@@ -148,11 +189,32 @@ pub const CLASSES: ClassExports = objc_classes! {
     this == other
 }
 
-// TODO: Instance description and debugDescription.
-// This is not hard to add, but before adding a fallback implementation of it,
-// we should make sure all the Foundation classes' overrides of it are there,
-// to prevent weird behavior.
-// TODO: localized description methods also? (not sure if NSObject has them)
+// Default "<ClassName: 0x...>", as on Apple's runtime.
+- (id)description {
+    let class: Class = msg![env; this class];
+    let name = env.objc.get_class_name(class).to_string();
+    let str = from_rust_string(env, format!("<{}: {:#x}>", name, this.to_bits()));
+    autorelease(env, str)
+}
+- (id)debugDescription {
+    msg![env; this description]
+}
+
+// CAAnimation's informal delegate protocol: NSObject has empty defaults
+// before iOS 10, so delegates may implement only one of them.
+- (())animationDidStart:(id)_anim {}
+- (())animationDidStop:(id)_anim finished:(bool)_finished {}
+
+// ponytail: KVO registration is accepted but observers are never notified.
+// Implement isa-swizzled setters if a game depends on change callbacks.
+- (())addObserver:(id)_observer
+       forKeyPath:(id)key_path
+          options:(NSUInteger)_options
+          context:(MutVoidPtr)_context {
+    log_dbg!("KVO observer for {:?} ignored", key_path);
+}
+- (())removeObserver:(id)_observer forKeyPath:(id)_key_path {}
+- (())removeObserver:(id)_observer forKeyPath:(id)_key_path context:(MutVoidPtr)_context {}
 
 // Helper for NSCopying
 - (id)copy {
@@ -168,64 +230,68 @@ pub const CLASSES: ClassExports = objc_classes! {
 // https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/KeyValueCoding/SearchImplementation.html
 - (())setValue:(id)value
        forKey:(id)key { // NSString*
-    let key_string = to_rust_string(env, key); // TODO: avoid copy?
-    assert!(key_string.is_ascii()); // TODO: do we have to handle non-ASCII keys?
-    let camel_case_key_string = format!("{}{}", key_string.as_bytes()[0].to_ascii_uppercase() as char, &key_string[1..]);
+    super::ns_key_value_coding::set_value_for_key(env, this, value, key)
+}
 
-    let class = msg![env; this class];
+- (id)valueForKey:(id)key { // NSString*
+    super::ns_key_value_coding::value_for_key(env, this, key)
+}
 
-    // TODO: If value is nil, the target ivar/method argument type must be
-    // checked. If it's non-object type, invoke setNilValueForKey:
-    assert!(value != nil);
-
-    // TODO: If value is a NSNumber or NSValue, it must be unwrapped
-    let value_class = msg![env; value class];
-    let ns_value_class = env.objc.get_known_class("NSValue", &mut env.mem);
-    assert!(!env.objc.class_is_subclass_of(value_class, ns_value_class));
-
-    // Look for the first accessor named set<Key>: or _set<Key>, in that order.
-    // If found, invoke it with the input value (or unwrapped value, as needed)
-    // and finish.
-    if let Some(sel) = env.objc.lookup_selector(&format!("set{camel_case_key_string}:")) {
-        if env.objc.class_has_method(class, sel) {
-            () = msg_send(env, (this, sel, value));
-            return;
+- (id)valueForKeyPath:(id)key_path { // NSString*
+    let path = to_rust_string(env, key_path).to_string();
+    let mut current = this;
+    for part in path.split('.') {
+        if current == nil {
+            break;
         }
+        let part = from_rust_string(env, part.to_string());
+        current = msg![env; current valueForKey:part];
+        crate::objc::release(env, part);
     }
+    current
+}
 
-    if let Some(sel) = env.objc.lookup_selector(&format!("_set{camel_case_key_string}:")) {
-        if env.objc.class_has_method(class, sel) {
-            () = msg_send(env, (this, sel, value));
-            return;
+- (())setValue:(id)value
+    forKeyPath:(id)key_path { // NSString*
+    let path = to_rust_string(env, key_path).to_string();
+    let (head, last) = match path.rsplit_once('.') {
+        Some((head, last)) => (Some(head.to_string()), last.to_string()),
+        None => (None, path),
+    };
+    let target: id = match head {
+        Some(head) => {
+            let head = from_rust_string(env, head);
+            let t: id = msg![env; this valueForKeyPath:head];
+            crate::objc::release(env, head);
+            t
         }
-    }
+        None => this,
+    };
+    let last = from_rust_string(env, last);
+    () = msg![env; target setValue:value forKey:last];
+    crate::objc::release(env, last);
+}
 
-    // If no simple accessor is found, and if the class method
-    // accessInstanceVariablesDirectly returns YES, look for an instance
-    // variable with a name like _<key>, _is<Key>, <key>, or is<Key>,
-    // in that order.
-    // If found, set the variable directly with the input value
-    // (or unwrapped value) and finish.
-    let sel = env.objc.lookup_selector("accessInstanceVariablesDirectly").unwrap();
-    let accessInstanceVariablesDirectly = msg_send(env, (class, sel));
-    if accessInstanceVariablesDirectly {
-        if let Some(ivar_ptr) = env.objc.object_lookup_ivar(&env.mem, this, &format!("_{key_string}"))
-            .or_else(|| env.objc.object_lookup_ivar(&env.mem, this, &format!("_is{camel_case_key_string}")))
-            .or_else(|| env.objc.object_lookup_ivar(&env.mem, this, &format!("{key_string}")))
-            .or_else(|| env.objc.object_lookup_ivar(&env.mem, this, &format!("is{camel_case_key_string}"))
-        ) {
-            retain(env, value);
-            env.mem.write(ivar_ptr.cast(), value);
-            return;
+- (())setValuesForKeysWithDictionary:(id)dict { // NSDictionary*
+    let keys: id = msg![env; dict allKeys];
+    let count: NSUInteger = msg![env; keys count];
+    let null: id = msg_class![env; NSNull null];
+    for i in 0..count {
+        let key: id = msg![env; keys objectAtIndex:i];
+        let mut value: id = msg![env; dict objectForKey:key];
+        if value == null {
+            value = nil;
         }
+        () = msg![env; this setValue:value forKey:key];
     }
+}
 
-    // Upon finding no accessor or instance variable,
-    // invoke setValue:forUndefinedKey:.
-    // This raises an exception by default, but a subclass of NSObject
-    // may provide key-specific behavior.
-    let sel = env.objc.lookup_selector("setValue:forUndefinedKey:").unwrap();
-    () = msg_send(env, (this, sel, value, key));
+- (id)valueForUndefinedKey:(id)key { // NSString*
+    // TODO: Raise NSUnknownKeyException
+    let class: Class = ObjC::read_isa(this, &env.mem);
+    let class_name_string = env.objc.get_class_name(class).to_owned();
+    let key_string = to_rust_string(env, key);
+    panic!("Object {:?} of class {:?} has no getter or ivar for key {:?}", this, class_name_string, key_string);
 }
 
 - (())setValue:(id)_value
@@ -250,6 +316,16 @@ forUndefinedKey:(id)key { // NSString*
 
 - (bool)respondsToSelector:(SEL)selector {
     env.objc.object_has_method(&env.mem, this, selector)
+}
+
+- (bool)conformsToProtocol:(MutVoidPtr)protocol {
+    let class: Class = msg![env; this class];
+    class_conforms(env, class, protocol)
+}
+
+- (IMP)methodForSelector:(SEL)selector {
+    let class: Class = msg![env; this class];
+    class_getMethodImplementation(env, class, selector)
 }
 
 - (id)performSelector:(SEL)sel {
@@ -351,3 +427,18 @@ forUndefinedKey:(id)key { // NSString*
 @end
 
 };
+
+/// Debug aid: TOUCHHLE_TRACE_RC_CLASS=Name logs retain/release/autorelease of
+/// instances of exactly that class, with the guest return address.
+fn trace_rc(env: &mut crate::Environment, obj: id, op: &str) {
+    static CLASS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let Some(want) = CLASS.get_or_init(|| std::env::var("TOUCHHLE_TRACE_RC_CLASS").ok()) else {
+        return;
+    };
+    let class = ObjC::read_isa(obj, &env.mem);
+    if env.objc.get_class_name(class) != want {
+        return;
+    }
+    let regs = env.cpu.regs();
+    log!("RC {op} {obj:?} lr={:#x} pc={:#x}", regs[crate::cpu::Cpu::LR], regs[crate::cpu::Cpu::PC]);
+}

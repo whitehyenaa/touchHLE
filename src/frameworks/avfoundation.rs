@@ -7,13 +7,15 @@
 //! The AVFoundation framework.
 
 mod av_audio_player;
+pub mod av_player;
+mod mp4_video;
 mod av_audio_session;
 
 pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
     path: "/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
     aliases: &[],
-    class_exports: &[av_audio_player::CLASSES, av_audio_session::CLASSES],
-    constant_exports: &[av_audio_session::CONSTANTS],
+    class_exports: &[av_audio_player::CLASSES, av_audio_session::CLASSES, av_player::CLASSES],
+    constant_exports: &[av_audio_session::CONSTANTS, av_player::CONSTANTS],
     function_exports: &[],
 };
 

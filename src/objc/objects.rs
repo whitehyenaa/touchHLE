@@ -149,10 +149,79 @@ impl<T: HostObject> AnyHostObject for T {
 pub struct TrivialHostObject;
 impl HostObject for TrivialHostObject {}
 
+/// Free an object the way the real runtime's `object_dispose` does at the end
+/// of `-[NSObject dealloc]`: first run each class's ARC `.cxx_destruct`
+/// (most-derived first), which releases its strong ivars, then free it.
+/// Without this, everything an ARC object owns leaks when it's freed.
+pub fn dispose(env: &mut Environment, object: id) {
+    if let Some(sel) = env.objc.lookup_selector(".cxx_destruct") {
+        let mut destructors = Vec::new();
+        let mut class = super::ObjC::read_isa(object, &env.mem);
+        while class != nil {
+            let Some(host) = env
+                .objc
+                .get_host_object(class)
+                .and_then(|h| h.as_any().downcast_ref::<ClassHostObject>())
+            else {
+                break;
+            };
+            if let Some(super::IMP::Guest(f)) = host.methods.get(&sel) {
+                destructors.push(*f);
+            }
+            class = host.superclass;
+        }
+        for f in destructors {
+            let (): () = crate::abi::CallFromHost::call_from_host(&f, env, (object, sel));
+        }
+    }
+    env.objc.dealloc_object(object, &mut env.mem)
+}
+
 impl super::ObjC {
     /// Read the all-important `isa`.
     pub fn read_isa(object: id, mem: &Mem) -> Class {
         mem.read(object).isa
+    }
+
+    /// Debug aid: every live object whose class is `superclass` or a subclass.
+    pub fn objects_of_kind(&self, mem: &Mem, superclass: Class) -> Vec<id> {
+        self.objects
+            .keys()
+            .copied()
+            .filter(|&o| {
+                // Walk by hand: fake/unimplemented classes in the chain have
+                // no ClassHostObject.
+                let mut class = Self::read_isa(o, mem);
+                loop {
+                    if class == superclass {
+                        return true;
+                    }
+                    match self
+                        .get_host_object(class)
+                        .and_then(|h| h.as_any().downcast_ref::<super::ClassHostObject>())
+                    {
+                        Some(h) if h.superclass != nil => class = h.superclass,
+                        _ => return false,
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// Debug aid (TOUCHHLE_OBJ_STATS): live object count and the classes
+    /// with the most live instances, for hunting leaks.
+    pub fn class_histogram(&self, mem: &Mem, top: usize) -> (usize, Vec<(String, usize)>) {
+        let mut counts: std::collections::HashMap<Class, usize> = Default::default();
+        for &obj in self.objects.keys() {
+            *counts.entry(Self::read_isa(obj, mem)).or_default() += 1;
+        }
+        let mut v: Vec<_> = counts
+            .into_iter()
+            .map(|(c, n)| (self.get_class_name(c).to_string(), n))
+            .collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v.truncate(top);
+        (self.objects.len(), v)
     }
 
     fn alloc_object_inner(
@@ -232,6 +301,31 @@ impl super::ObjC {
                 refcount: None,
             },
         );
+    }
+
+    /// Adopt an existing guest allocation (e.g. a heap-copied block) as a
+    /// reference-counted object with a refcount of 1.
+    pub fn register_object(&mut self, guest_object: id, host_object: Box<dyn AnyHostObject>) {
+        assert!(!self.objects.contains_key(&guest_object));
+        self.objects.insert(
+            guest_object,
+            HostObjectEntry {
+                host_object,
+                refcount: Some(NonZeroU32::new(1).unwrap()),
+            },
+        );
+    }
+
+    /// Register `location` as a weak reference to `obj` (nil unregisters).
+    pub fn set_weak_ref(&mut self, location: MutPtr<id>, old: id, obj: id) {
+        if old != nil {
+            if let Some(list) = self.weak_refs.get_mut(&old) {
+                list.retain(|&l| l != location);
+            }
+        }
+        if obj != nil {
+            self.weak_refs.entry(obj).or_default().push(location);
+        }
     }
 
     /// Get a reference to a host object, if the object exists.
@@ -341,10 +435,23 @@ impl super::ObjC {
     /// Deallocate an object. Do not call this directly unless you're
     /// implementing `dealloc` and are sure you don't need to do a super-call.
     pub fn dealloc_object(&mut self, object: id, mem: &mut Mem) {
+        if std::env::var_os("TOUCHHLE_TRACE_DEALLOC").is_some() {
+            let isa = Self::read_isa(object, mem);
+            log!("dealloc {:?} ({})", object, self.get_class_name(isa));
+        }
         let HostObjectEntry {
             host_object,
             refcount,
         } = self.objects.remove(&object).unwrap();
+
+        // Zero ARC weak references to this object.
+        if let Some(locations) = self.weak_refs.remove(&object) {
+            for location in locations {
+                if mem.read(location) == object {
+                    mem.write(location, nil);
+                }
+            }
+        }
 
         if let Some(refcount) = refcount {
             // This is a serious bug if it ever happens in host code.

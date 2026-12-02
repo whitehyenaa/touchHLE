@@ -90,6 +90,13 @@ pub const CLASSES: ClassExports = objc_classes! {
     scope.insert(key, Value::Integer(val.into()));
 }
 
+- (())encodeDouble:(f64)val
+            forKey:(id)key { // NSString *
+    let key = normalize_key(env, key);
+    let scope = get_value_to_encode_for_current_key(env, this);
+    scope.insert(key, Value::Real(val));
+}
+
 - (())encodeBytes:(ConstPtr<u8>)bytes
            length:(NSUInteger)length
            forKey:(id)key { // NSString *
@@ -123,7 +130,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let NSKeyedArchiverHostObject { encoded_data, .. } = *env.objc.borrow::<NSKeyedArchiverHostObject>(this);
     release(env, encoded_data);
-    env.objc.dealloc_object(this, &mut env.mem);
+    crate::objc::dispose(env, this);
 }
 
 @end

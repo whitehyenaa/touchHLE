@@ -257,10 +257,11 @@ pub fn printf_inner<const NS_LOG: bool, F: Fn(&Mem, GuestUSize) -> u8>(
                 assert!(!left_justified);
                 // Note: on 32-bit system int and long are i32,
                 // so single length_modifier is ignored (but not double one!)
-                let int: i64 = if specifier == b'u' {
+                // i128 so that %llu values above i64::MAX fit.
+                let int: i128 = if specifier == b'u' {
                     if length_modifier == Some("ll") {
                         let uint: u64 = args.next(env);
-                        uint.try_into().unwrap()
+                        uint.into()
                     } else if length_modifier == Some("hh") {
                         let uint: u8 = args.next(env);
                         uint.into()
@@ -273,7 +274,8 @@ pub fn printf_inner<const NS_LOG: bool, F: Fn(&Mem, GuestUSize) -> u8>(
                         uint.into()
                     }
                 } else if length_modifier == Some("ll") {
-                    args.next(env)
+                    let int: i64 = args.next(env);
+                    int.into()
                 } else if length_modifier == Some("hh") {
                     let int: i8 = args.next(env);
                     int.into()
@@ -659,6 +661,18 @@ fn vsprintf(env: &mut Environment, dest: MutPtr<u8>, format: ConstPtr<u8>, arg: 
     }
 
     res.len().try_into().unwrap()
+}
+
+fn __vsnprintf_chk(
+    env: &mut Environment,
+    dest: MutPtr<u8>,
+    n: GuestUSize,
+    _flags: i32,
+    _dest_len: GuestUSize,
+    format: ConstPtr<u8>,
+    arg: VaList,
+) -> i32 {
+    vsnprintf(env, dest, n, format, arg)
 }
 
 fn __sprintf_chk(
@@ -1307,6 +1321,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(vsnprintf(_, _, _, _)),
     export_c_func!(vsprintf(_, _, _)),
     export_c_func!(__sprintf_chk(_, _, _, _, _)),
+    export_c_func!(__vsnprintf_chk(_, _, _, _, _, _)),
     export_c_func!(sprintf(_, _, _)),
     export_c_func!(swprintf(_, _, _, _)),
     export_c_func!(vswprintf(_, _, _, _)),

@@ -152,6 +152,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     decode_current_date(env, coder)
 }
 
+- (())encodeWithCoder:(id)coder {
+    let t = env.objc.borrow::<NSDateHostObject>(this).time_interval;
+    let key = crate::frameworks::foundation::ns_string::get_static_str(env, "NS.time");
+    () = msg![env; coder encodeDouble:t forKey:key];
+}
+
 - (NSTimeInterval)timeIntervalSinceDate:(id)anotherDate {
     assert!(!anotherDate.is_null());
     let host_object = env.objc.borrow::<NSDateHostObject>(this);

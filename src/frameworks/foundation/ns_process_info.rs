@@ -64,6 +64,35 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; main_bundle objectForInfoDictionaryKey:name_key]
 }
 
+- (id)globallyUniqueString {
+    // Only uniqueness matters (apps use it for temp file names / IDs).
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let s = format!("{:08X}-{:04X}-{:04X}-{:04X}-{:012X}", (t >> 32) as u32, (t >> 16) as u16, t as u16, n as u16, n);
+    let s = ns_string::from_rust_string(env, s);
+    crate::objc::autorelease(env, s)
+}
+
+- (i32)processIdentifier {
+    std::process::id() as i32
+}
+
+- (id)operatingSystemVersionString {
+    ns_string::get_static_str(env, "Version 6.1 (Build 10B141)")
+}
+
+- (u32)processorCount {
+    1
+}
+- (u32)activeProcessorCount {
+    1
+}
+
 @end
 
 };

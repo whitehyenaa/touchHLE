@@ -138,6 +138,22 @@ enum ThreadNextAction {
     DebugCpuError(cpu::CpuError),
 }
 
+/// Freeze detector: ms since process start of the last presented frame.
+/// `report_stall` logs guest state once when no frame appears for 5s.
+static LAST_FRAME_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STALL_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn uptime_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+pub fn heartbeat() {
+    use std::sync::atomic::Ordering::Relaxed;
+    LAST_FRAME_MS.store(uptime_ms(), Relaxed);
+    if STALL_REPORTED.swap(false, Relaxed) {
+        log!("Freeze detector: frames resumed.");
+    }
+}
+
 /// If/what a thread is blocked by.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThreadBlock {
@@ -975,7 +991,7 @@ impl Environment {
         }
     }
 
-    fn stack_trace_current(&self) {
+    pub(crate) fn stack_trace_current(&self) {
         if self.current_thread == 0 {
             echo_no_panic!("Attempting to produce stack trace for main thread:");
         } else {
@@ -1552,6 +1568,12 @@ impl Environment {
         }
 
         if self.gdb_server.is_none() {
+            let r = *self.cpu.regs();
+            log_no_panic!(
+                "CPU error {:?}: pc={:#x} lr={:#x} sp={:#x} r0={:#x} r1={:#x} r2={:#x} r3={:#x} r4={:#x} r5={:#x} r6={:#x} r7={:#x}",
+                error, r[15], r[14], r[13], r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]
+            );
+            self.stack_trace_current();
             panic!("Error during CPU execution: {error:?}");
         }
 
@@ -1637,6 +1659,24 @@ impl Environment {
         }
     }
 
+    /// Log every thread's state once if no frame was presented for 5s (the
+    /// window looks frozen). Cheap enough to call every CPU time slice.
+    fn report_stall(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let last = LAST_FRAME_MS.load(Relaxed);
+        if last == 0 || uptime_ms() - last < 5000 || STALL_REPORTED.swap(true, Relaxed) {
+            return;
+        }
+        let regs = self.cpu.regs();
+        log!(
+            "Freeze detector: no frame for {}ms. Current thread {} pc={:#x} lr={:#x} sp={:#x} r0={:#x} r1={:#x}",
+            uptime_ms() - last, self.current_thread, regs[Cpu::PC], regs[Cpu::LR], regs[Cpu::SP], regs[0], regs[1]
+        );
+        for (i, t) in self.threads.iter().enumerate() {
+            log!("  thread {}: running={} blocked_by={:?}", i, t.is_running(), t.blocked_by);
+        }
+    }
+
     fn run_inner(&mut self) {
         let initial_thread = self.current_thread;
         assert!(self.threads[initial_thread].is_running());
@@ -1650,6 +1690,7 @@ impl Environment {
                 let state = self
                     .cpu
                     .run_or_step(&mut self.mem, self.remaining_ticks.as_mut());
+                self.report_stall();
 
                 match self.handle_cpu_state(state) {
                     ThreadNextAction::Continue => {
@@ -1855,6 +1896,7 @@ impl Environment {
             if let Some(next_awakening) = next_awakening {
                 let duration = next_awakening.duration_since(Instant::now());
                 log_dbg!("All threads blocked/asleep, sleeping for {:?}.", duration);
+                self.report_stall();
                 std::thread::sleep(duration);
                 // Try again, there should be some thread awake now (or
                 // there will be soon, since timing is approximate).

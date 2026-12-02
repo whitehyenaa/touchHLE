@@ -260,7 +260,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let &NSXMLParserHostObject { data, .. } = env.objc.borrow(this);
     release(env, data);
-    env.objc.dealloc_object(this, &mut env.mem);
+    crate::objc::dispose(env, this);
 }
 
 @end

@@ -52,6 +52,12 @@ pub(super) struct ClassHostObject {
     pub(super) instance_size: GuestUSize,
     /// Checks if +initialize has been called yet.
     pub(super) is_initialized: InitializationStatus,
+    /// Names of protocols adopted by this guest class (incl. ones those
+    /// protocols inherit). Empty for host classes.
+    pub(super) protocols: Vec<String>,
+    /// Guest addresses of this class's own `property_t` entries
+    /// (name, attributes), for `class_copyPropertyList()`.
+    pub(super) properties: Vec<u32>,
 }
 impl HostObject for ClassHostObject {}
 
@@ -109,10 +115,10 @@ struct class_rw_t {
     _reserved: u32,
     name: ConstPtr<u8>,
     base_methods: ConstPtr<method_list_t>,
-    _base_protocols: ConstVoidPtr, // protocol list (TODO)
+    base_protocols: ConstVoidPtr, // protocol_list_t
     ivars: ConstPtr<ivar_list_t>,
     _weak_ivar_layout: u32,
-    _base_properties: ConstVoidPtr, // property list (TODO)
+    base_properties: ConstVoidPtr, // property_list_t
 }
 unsafe impl SafeRead for class_rw_t {}
 
@@ -395,6 +401,8 @@ impl ClassHostObject {
             instance_size: size,
             ivars: HashMap::default(),
             is_initialized: InitializationStatus::NotInitialized,
+            protocols: Vec::new(),
+            properties: Vec::new(),
         }
     }
 
@@ -407,7 +415,9 @@ impl ClassHostObject {
             instance_size,
             name,
             base_methods,
+            base_protocols,
             ivars,
+            base_properties,
             ..
         } = mem.read(data);
 
@@ -423,7 +433,10 @@ impl ClassHostObject {
             instance_size,
             ivars: HashMap::new(),
             is_initialized: InitializationStatus::NotInitialized,
+            protocols: Vec::new(),
+            properties: read_property_list(base_properties.to_bits(), mem),
         };
+        read_protocol_names(base_protocols.to_bits(), mem, &mut host_object.protocols, 0);
 
         if !base_methods.is_null() {
             host_object.add_methods_from_bin(base_methods, mem, objc);
@@ -437,6 +450,40 @@ impl ClassHostObject {
     }
 
     // See methods.rs for binary method parsing
+}
+
+/// Entry addresses of a guest `property_list_t` (u32 entsize, u32 count, then
+/// `property_t { const char *name; const char *attributes; }` entries).
+fn read_property_list(list: u32, mem: &Mem) -> Vec<u32> {
+    if list == 0 {
+        return Vec::new();
+    }
+    let entsize: u32 = mem.read(ConstPtr::<u32>::from_bits(list));
+    let count: u32 = mem.read(ConstPtr::<u32>::from_bits(list + 4));
+    (0..count).map(|i| list + 8 + i * entsize.max(8)).collect()
+}
+
+/// Collect protocol names from a guest `protocol_list_t` (u32 count, then
+/// `protocol_t*`s; `protocol_t` is isa, name, inherited protocol list, ...).
+pub(super) fn read_protocol_names(list: u32, mem: &Mem, out: &mut Vec<String>, depth: u32) {
+    if list == 0 || depth > 8 {
+        return;
+    }
+    let count: u32 = mem.read(ConstPtr::<u32>::from_bits(list));
+    for i in 0..count {
+        let proto: u32 = mem.read(ConstPtr::<u32>::from_bits(list + 4 + 4 * i));
+        if proto == 0 {
+            continue;
+        }
+        let name: ConstPtr<u8> = mem.read(ConstPtr::<ConstPtr<u8>>::from_bits(proto + 4));
+        if let Ok(name) = mem.cstr_at_utf8(name) {
+            if !out.iter().any(|n| n == name) {
+                out.push(name.to_string());
+            }
+        }
+        let inherited: u32 = mem.read(ConstPtr::<u32>::from_bits(proto + 8));
+        read_protocol_names(inherited, mem, out, depth + 1);
+    }
 }
 
 /// Decide whether a certain class/metaclass pair from the guest app should use
@@ -460,14 +507,30 @@ fn substitute_classes(
     // Naturally it makes a lot of use of UIKit and networking in ways we
     // don't support yet. This isn't "ad blocking" because ads no longer work
     // on real devices anyway :)
-    if !(name.starts_with("AdMob")
+    // AdMobManager is the Car Escape games' own wrapper, not SDK code: faking
+    // it makes its completion callbacks (which start gameplay) never run. Its
+    // GAD* internals are still faked, so it just reports "no ad".
+    if !((name.starts_with("AdMob") && name != "AdMobManager")
         || name.starts_with("AdWhirl")
         || name.starts_with("AltAds")
         || name.starts_with("FB") // Facebook
         || name.starts_with("Flurry")
         || name.starts_with("Mobclix")
         || name.starts_with("OpenFeint")
-        || name.starts_with("Tapjoy"))
+        || name.starts_with("Tapjoy")
+        // iOS 5/6-era SDKs (statically linked)
+        || name.starts_with("GAD") // Google AdMob
+        || name.starts_with("DFP") // DoubleClick for Publishers
+        || name.starts_with("GAI") // Google Analytics
+        || name.starts_with("MRAID")
+        || name.starts_with("Chartboost")
+        || name.starts_with("CB") // Chartboost
+        || name.starts_with("UM") // Umeng
+        || name.starts_with("PH") // PlayHaven
+        || name.starts_with("ASI") // ASIHTTPRequest (no networking anyway)
+        || ["AFHTTP", "AFURLConnection", "AFJSON", "AFImage", "AFXML", "AFPropertyList", "AFNetworkActivity", "AFMultipart", "AFStreamingMultipart", "AFQueryString"]
+            .iter()
+            .any(|p| name.starts_with(p))) // AFNetworking, same reason
     {
         return None;
     }
@@ -518,6 +581,11 @@ impl ObjC {
             .map(|&(_name, ref template)| template)
     }
 
+    /// Whether a class is loaded or has a host implementation.
+    pub fn class_exists(&self, name: &str) -> bool {
+        self.classes.contains_key(name) || Self::find_template(name).is_some()
+    }
+
     /// For use by [crate::dyld]: get the class or metaclass referenced by an
     /// external relocation in the app binary. If we don't have an
     /// implementation of the class, a placeholder is used.
@@ -529,6 +597,31 @@ impl ObjC {
     /// implementation of the class, panic.
     pub fn get_known_class(&mut self, name: &str, mem: &mut Mem) -> Class {
         self.link_class_inner(name, /* is_metaclass: */ false, mem, false)
+    }
+
+    /// Like the real `objc_getClass()`: the class, or nil if it doesn't exist
+    /// or is only an unimplemented placeholder.
+    pub fn class_or_nil(&mut self, name: &str, mem: &mut Mem) -> Class {
+        if !self.class_exists(name) {
+            return nil;
+        }
+        let class = self.get_known_class(name, mem);
+        let placeholder = self
+            .get_host_object(class)
+            .is_some_and(|h| h.as_any().is::<UnimplementedClass>());
+        if placeholder {
+            nil
+        } else {
+            class
+        }
+    }
+
+    pub fn protocol_name(proto: crate::mem::ConstVoidPtr, mem: &Mem) -> String {
+        if proto.is_null() {
+            return String::new();
+        }
+        let name: ConstPtr<u8> = mem.read((proto.cast::<u32>() + 1).cast());
+        mem.cstr_at_utf8(name).unwrap_or("").to_string()
     }
 
     fn link_class_inner(
@@ -747,13 +840,19 @@ impl ObjC {
                     let align_mask = max_alignment - 1;
                     diff = (diff + align_mask) & !align_mask;
 
-                    for (offset, _) in ivars.values_mut() {
+                    // `offset` points to the binary's ivar offset variable,
+                    // which guest code reads directly. Slide the value it
+                    // holds (like Apple's runtime), not the pointer itself:
+                    // moving the pointer made it alias a neighbouring ivar's
+                    // offset variable, so KVC/nib outlets wrote the wrong ivar.
+                    for (offset, _) in ivars.values() {
                         if offset.is_null() {
                             // anonymous bitfield
                             continue;
                         }
 
-                        *offset = Ptr::from_bits((*offset).to_bits() + diff);
+                        let value: GuestUSize = mem.read(*offset);
+                        mem.write(offset.cast_mut(), value + diff);
                     }
                 }
 
@@ -918,8 +1017,11 @@ impl ObjC {
                         instance_size: Default::default(),
                         ivars: Default::default(),
                         is_initialized: InitializationStatus::NotInitialized,
+                        protocols: Vec::new(),
+                        properties: Vec::new(),
                     },
                 );
+                read_protocol_names(data._protocols.to_bits(), mem, &mut host_obj.protocols, 0);
                 log_dbg!(
                     "Adding {} methods from guest app category \"{}\" {:?} to {} \"{}\" {:?}",
                     if host_obj.is_metaclass {
@@ -1007,10 +1109,112 @@ impl ObjC {
 }
 
 pub(super) fn objc_getClass(env: &mut Environment, name: ConstPtr<u8>) -> id {
-    let name_str = env.mem.cstr_at_utf8(name).unwrap();
-    env.objc
-        .get_class(name_str, false, &env.mem)
-        .unwrap_or_else(|| panic!("objc_getClass() for unimplemented class {name_str}"))
+    let name_str = env.mem.cstr_at_utf8(name).unwrap().to_string();
+    let class = env.objc.class_or_nil(&name_str, &mut env.mem);
+    if class == nil {
+        log!("objc_getClass({name_str:?}): no such class, returning nil");
+    }
+    class
+}
+
+pub(super) fn objc_lookUpClass(env: &mut Environment, name: ConstPtr<u8>) -> id {
+    objc_getClass(env, name)
+}
+
+pub(super) fn objc_getMetaClass(env: &mut Environment, name: ConstPtr<u8>) -> id {
+    let class = objc_getClass(env, name);
+    if class == nil {
+        nil
+    } else {
+        ObjC::read_isa(class, &env.mem)
+    }
+}
+
+pub(super) fn class_getName(env: &mut Environment, cls: Class) -> ConstPtr<u8> {
+    // ponytail: allocates a fresh C string per call; intern if apps loop on it.
+    let name = if cls == nil { "nil".to_string() } else { env.objc.get_class_name(cls).to_string() };
+    env.mem.alloc_and_write_cstr(name.as_bytes()).cast_const()
+}
+
+pub(super) fn object_getClassName(env: &mut Environment, obj: id) -> ConstPtr<u8> {
+    let cls = if obj == nil { nil } else { ObjC::read_isa(obj, &env.mem) };
+    class_getName(env, cls)
+}
+
+pub(super) fn sel_getName(_env: &mut Environment, sel: SEL) -> ConstPtr<u8> {
+    sel.as_ptr()
+}
+
+pub(super) fn class_conformsToProtocol(
+    env: &mut Environment,
+    cls: Class,
+    proto: crate::mem::ConstVoidPtr,
+) -> bool {
+    let name = ObjC::protocol_name(proto, &env.mem);
+    cls != nil && (name == "NSObject" || env.objc.class_declares_protocol(cls, &name))
+}
+
+/// Returns a malloc'd array of this class's own properties (caller frees).
+pub(super) fn class_copyPropertyList(
+    env: &mut Environment,
+    cls: Class,
+    out_count: MutPtr<u32>,
+) -> MutPtr<objc_property_t> {
+    let props = if cls == nil {
+        Vec::new()
+    } else {
+        env.objc
+            .get_host_object(cls)
+            .and_then(|h| h.as_any().downcast_ref::<ClassHostObject>())
+            .map(|h| h.properties.clone())
+            .unwrap_or_default()
+    };
+    if !out_count.is_null() {
+        env.mem.write(out_count, props.len() as u32);
+    }
+    if props.is_empty() {
+        return Ptr::null();
+    }
+    // NULL-terminated, as on Apple's runtime (some callers loop until NULL).
+    let list: MutPtr<objc_property_t> = env.mem.alloc((props.len() * 4 + 4) as u32).cast();
+    for (i, &p) in props.iter().enumerate() {
+        env.mem.write(list + i as u32, Ptr::from_bits(p));
+    }
+    env.mem.write(list + props.len() as u32, Ptr::null());
+    list
+}
+
+pub(super) fn property_getName(env: &mut Environment, prop: objc_property_t) -> ConstPtr<u8> {
+    env.mem.read(prop.cast::<ConstPtr<u8>>().cast_const())
+}
+
+pub(super) fn property_getAttributes(env: &mut Environment, prop: objc_property_t) -> ConstPtr<u8> {
+    env.mem.read((prop.cast::<ConstPtr<u8>>() + 1).cast_const())
+}
+
+/// Value of one attribute (e.g. "T" -> `@"NSString"`), malloc'd, or NULL.
+pub(super) fn property_copyAttributeValue(
+    env: &mut Environment,
+    prop: objc_property_t,
+    name: ConstPtr<u8>,
+) -> MutPtr<u8> {
+    let attrs = property_getAttributes(env, prop);
+    let attrs = String::from_utf8_lossy(env.mem.cstr_at(attrs)).into_owned();
+    let name = String::from_utf8_lossy(env.mem.cstr_at(name)).into_owned();
+    // ponytail: splits on every comma; a type encoding containing one (rare
+    // struct names) would be cut short.
+    match attrs.split(',').find_map(|a| a.strip_prefix(name.as_str())) {
+        Some(value) => env.mem.alloc_and_write_cstr(value.as_bytes()),
+        None => Ptr::null(),
+    }
+}
+
+pub(super) fn NSStringFromProtocol(env: &mut Environment, proto: crate::mem::ConstVoidPtr) -> id {
+    if proto.is_null() {
+        return nil;
+    }
+    let name = ObjC::protocol_name(proto, &env.mem);
+    crate::frameworks::foundation::ns_string::from_rust_string(env, name)
 }
 
 pub(super) fn class_getSuperclass(env: &mut Environment, cls: Class) -> Class {
@@ -1094,7 +1298,7 @@ pub(super) fn class_replaceMethod(
     existing
 }
 
-pub(super) fn class_getMethodImplementation(env: &mut Environment, cls: Class, name: SEL) -> IMP {
+pub fn class_getMethodImplementation(env: &mut Environment, cls: Class, name: SEL) -> IMP {
     if cls == nil {
         return IMP::guest_null();
     }
@@ -1105,10 +1309,18 @@ pub(super) fn class_getMethodImplementation(env: &mut Environment, cls: Class, n
             ref methods,
             ..
         } = env.objc.borrow(class);
-        if methods.contains_key(&name) {
-            let method = methods.get(&name).unwrap().clone();
-            assert!(matches!(method, IMP::Guest(_))); // TODO
-            return method;
+        if let Some(method) = methods.get(&name) {
+            if let IMP::Guest(imp) = method {
+                return IMP::Guest(*imp);
+            }
+            // Host methods have no guest address, but an IMP is called as
+            // imp(self, _cmd, ...), which is exactly objc_msgSend's ABI.
+            // ponytail: wrong for struct returns (needs _objc_msgSend_stret).
+            let f = env
+                .dyld
+                .create_proc_address(&mut env.mem, &mut env.cpu, "_objc_msgSend")
+                .unwrap();
+            return IMP::Guest(f);
         } else if next == nil {
             // TODO: currently this returns NULL for unimplemented host methods
             return IMP::guest_null();

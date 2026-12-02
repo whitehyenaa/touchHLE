@@ -298,10 +298,27 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)contentsOfDirectoryAtPath:(id)path /* NSString* */
                           error:(MutPtr<id>)error { // NSError**
     let contents: id = msg![env; this directoryContentsAtPath:path];
-    if contents == nil && !error.is_null() {
-        todo!(); // TODO: create an NSError if requested
+    if !error.is_null() {
+        // ponytail: no NSError is built for a missing directory.
+        env.mem.write(error, nil);
     }
     contents
+}
+
+- (id)subpathsAtPath:(id)path { // NSString*
+    let path = ns_string::to_rust_string(env, path).to_string();
+    let Ok(paths) = env.fs.enumerate_recursive(GuestPath::new(&path)) else {
+        return nil;
+    };
+    let strings = paths.into_iter().map(|p| ns_string::from_rust_string(env, String::from(p))).collect();
+    let res = ns_array::from_vec(env, strings);
+    autorelease(env, res)
+}
+- (id)subpathsOfDirectoryAtPath:(id)path error:(MutPtr<id>)error {
+    if !error.is_null() {
+        env.mem.write(error, nil);
+    }
+    msg![env; this subpathsAtPath:path]
 }
 
 - (bool)isReadableFileAtPath:(id)path { // NSString*

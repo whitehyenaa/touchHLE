@@ -90,7 +90,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, env.objc.borrow::<NSLockHostObject>(this).name);
     let host_object = env.objc.borrow::<NSLockHostObject>(this);
     env.mutex_state.destroy_mutex(host_object.mutex_id).unwrap();
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end
@@ -143,7 +143,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, env.objc.borrow::<NSLockHostObject>(this).name);
     let host_object = env.objc.borrow::<NSLockHostObject>(this);
     env.mutex_state.destroy_mutex(host_object.mutex_id).unwrap();
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end
@@ -235,7 +235,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     pthread_mutex_destroy(env, mutex);
     env.mem.free(mutex.cast());
     env.mem.free(cond.cast());
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end

@@ -104,7 +104,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     match posix_io::read(env, fd, buffer, length) {
         -1 => panic!("readDataOfLength: failed"),
         bytes_read => {
-            assert_eq!(length, bytes_read.try_into().unwrap());
+            assert_eq!(length, NSUInteger::try_from(bytes_read).unwrap());
             msg_class![env; NSData dataWithBytesNoCopy:buffer length:length]
         }
     }
@@ -133,6 +133,13 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 }
 
+- (())truncateFileAtOffset:(i64)offset {
+    let fd = env.objc.borrow::<NSFileHandleHostObject>(this).fd;
+    assert_eq!(posix_io::ftruncate(env, fd, offset), 0, "truncateFileAtOffset: failed");
+    posix_io::lseek(env, fd, offset, posix_io::SEEK_SET);
+}
+- (())synchronizeFile {}
+
 - (())closeFile {
     // file is closed on dealloc
     // TODO: keep closed state and raise an exception
@@ -142,7 +149,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let fd = env.objc.borrow::<NSFileHandleHostObject>(this).fd;
     posix_io::close(env, fd);
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end

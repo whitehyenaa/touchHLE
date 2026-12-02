@@ -189,7 +189,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     if !bytes.is_null() && free_when_done {
         env.mem.free(bytes);
     }
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 // NSCopying implementation
@@ -208,7 +208,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let bytes: ConstVoidPtr = msg![env; this bytes];
     let length: NSUInteger = msg![env; this length];
     let new = msg_class![env; NSMutableData alloc];
-    msg![env; new initWithBytes:(bytes.cast_mut()) length:length]
+    msg![env; new initWithBytes:bytes length:length]
 }
 
 - (ConstVoidPtr)bytes {
@@ -216,6 +216,59 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (NSUInteger)length {
     env.objc.borrow::<NSDataHostObject>(this).length
+}
+
+// "<0011aabb ccdd>": hex, grouped by 4 bytes (apps parse this for tokens).
+- (id)description {
+    let hex: Vec<String> = to_rust_slice(env, this)
+        .chunks(4)
+        .map(|c| c.iter().map(|b| format!("{b:02x}")).collect())
+        .collect();
+    let s = super::ns_string::from_rust_string(env, format!("<{}>", hex.join(" ")));
+    autorelease(env, s)
+}
+
+- (id)subdataWithRange:(NSRange)range {
+    let len: NSUInteger = msg![env; this length];
+    assert!(range.location.checked_add(range.length).is_some_and(|end| end <= len), "subdataWithRange: out of range");
+    let bytes: ConstVoidPtr = msg![env; this bytes];
+    let start = bytes + range.location;
+    msg_class![env; NSData dataWithBytes:start length:(range.length)]
+}
+
+// Base64 (iOS 7 API, plus the pre-7 private names apps used).
+- (id)base64EncodedStringWithOptions:(NSUInteger)_opts {
+    use base64::Engine;
+    let s = base64::engine::general_purpose::STANDARD.encode(to_rust_slice(env, this));
+    let s = super::ns_string::from_rust_string(env, s);
+    autorelease(env, s)
+}
+- (id)base64Encoding {
+    msg![env; this base64EncodedStringWithOptions:0u32]
+}
+- (id)base64EncodedDataWithOptions:(NSUInteger)opts {
+    let s: id = msg![env; this base64EncodedStringWithOptions:opts];
+    let utf8 = super::ns_string::NSUTF8StringEncoding;
+    msg![env; s dataUsingEncoding:utf8]
+}
+- (id)initWithBase64EncodedString:(id)string options:(NSUInteger)_opts {
+    use base64::Engine;
+    let s: String = to_rust_string(env, string).chars().filter(|c| !c.is_whitespace()).collect();
+    match base64::engine::general_purpose::STANDARD_NO_PAD.decode(s.trim_end_matches('=')) {
+        Ok(bytes) => {
+            let len = bytes.len() as NSUInteger;
+            let ptr = env.mem.alloc(len.max(1));
+            env.mem.bytes_at_mut(ptr.cast(), len).copy_from_slice(&bytes);
+            msg![env; this initWithBytesNoCopy:ptr length:len]
+        }
+        Err(_) => {
+            release(env, this);
+            nil
+        }
+    }
+}
+- (id)initWithBase64Encoding:(id)string {
+    msg![env; this initWithBase64EncodedString:string options:0u32]
 }
 
 - (bool)isEqualToData:(id)other {

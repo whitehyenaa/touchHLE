@@ -115,6 +115,18 @@ Special options:
 ";
 
 pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
+    // Default panic output only reaches stderr, which is invisible when the
+    // exe is double-clicked, so also record panics in touchHLE_log.txt.
+    #[cfg(not(target_os = "android"))]
+    {
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            use std::io::Write;
+            let _ = writeln!(log::get_log_file(), "{info}");
+            default_hook(info);
+        }));
+    }
+
     echo!(
         "touchHLE {}{}{} — https://touchhle.org/",
         branding(),

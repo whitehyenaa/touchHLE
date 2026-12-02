@@ -6,7 +6,7 @@
 //! `UIButton`.
 
 use super::{UIControlState, UIControlStateNormal};
-use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect};
+use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::ns_string::{from_rust_string, get_static_str, to_rust_string};
 use crate::frameworks::foundation::NSInteger;
 use crate::frameworks::uikit::ui_font::UITextAlignmentCenter;
@@ -37,6 +37,10 @@ struct UIButtonContentHostObject {
     title: id,
     /// `UIColor*`
     title_color: id,
+    /// `UIImage*`
+    image: id,
+    /// `UIImage*`
+    background_image: id,
 }
 impl HostObject for UIButtonContentHostObject {}
 
@@ -89,6 +93,10 @@ fn update(env: &mut Environment, this: id) {
     let background_image_view: id = msg![env; this backgroundImageView];
     let background_image: id = msg![env; this currentBackgroundImage];
     () = msg![env; background_image_view setImage:background_image];
+
+    // ponytail: touchHLE only runs layoutSubviews once at launch, so buttons
+    // re-layout themselves whenever their content or size changes.
+    () = msg![env; this layoutSubviews];
 }
 
 fn init_common(env: &mut Environment, this: id) -> id {
@@ -212,6 +220,15 @@ pub const CLASSES: ClassExports = objc_classes! {
         () = msg![env; this setTitleColor:title_color forState:UIControlStateNormal];
     }
 
+    let image: id = msg![env; button_content image];
+    if image != nil {
+        () = msg![env; this setImage:image forState:UIControlStateNormal];
+    }
+    let background_image: id = msg![env; button_content backgroundImage];
+    if background_image != nil {
+        () = msg![env; this setBackgroundImage:background_image forState:UIControlStateNormal];
+    }
+
     // TODO: decode other properties
     update(env, this);
 
@@ -256,8 +273,39 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     () = msg![env; background_image_view setFrame:bounds];
     () = msg![env; label setFrame:bounds];
-    // TODO: layout for image
 
+    // Image: natural size, scaled down to fit (keeping aspect), centered.
+    let image_view = env.objc.borrow::<UIButtonHostObject>(this).image_view;
+    if image_view == nil {
+        return; // still initializing (setBounds: from initWithCoder:)
+    }
+    let image: id = msg![env; this currentImage];
+    let (w, h) = if image == nil {
+        (0.0, 0.0)
+    } else {
+        let size: CGSize = msg![env; image size];
+        let scale = (bounds.size.width / size.width)
+            .min(bounds.size.height / size.height)
+            .min(1.0);
+        (size.width * scale, size.height * scale)
+    };
+    let frame = CGRect {
+        origin: CGPoint {
+            x: bounds.origin.x + (bounds.size.width - w) / 2.0,
+            y: bounds.origin.y + (bounds.size.height - h) / 2.0,
+        },
+        size: CGSize { width: w, height: h },
+    };
+    () = msg![env; image_view setFrame:frame];
+}
+
+- (())setFrame:(CGRect)frame {
+    () = msg_super![env; this setFrame:frame];
+    () = msg![env; this layoutSubviews];
+}
+- (())setBounds:(CGRect)bounds {
+    () = msg_super![env; this setBounds:bounds];
+    () = msg![env; this layoutSubviews];
 }
 
 - (UIButtonType)buttonType {
@@ -293,6 +341,14 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())setAdjustsImageWhenDisabled:(bool)adjusts {
     todo_objc_setter!(this, adjusts);
 }
+// UIEdgeInsets has CGRect's layout (4 floats), so CGRect stands in for it.
+// ponytail: insets are ignored by layout; title/image stay centred.
+- (())setTitleEdgeInsets:(CGRect)_insets {}
+- (())setImageEdgeInsets:(CGRect)_insets {}
+- (())setContentEdgeInsets:(CGRect)_insets {}
+- (CGRect)titleEdgeInsets { CGRect::default() }
+- (CGRect)imageEdgeInsets { CGRect::default() }
+- (CGRect)contentEdgeInsets { CGRect::default() }
 - (())setShowsTouchWhenHighlighted:(bool)shows {
     todo_objc_setter!(this, shows);
 }
@@ -419,19 +475,32 @@ pub const CLASSES: ClassExports = objc_classes! {
     let title_color: id = msg![env; coder decodeObjectForKey:title_color_key];
     log_dbg!("UIButtonContent: UITitleColor -> {:?}", title_color);
 
-    // TODO: decode other properties
+    let image_key = get_static_str(env, "UIImage");
+    let image: id = msg![env; coder decodeObjectForKey:image_key];
+    let bg_key = get_static_str(env, "UIBackgroundImage");
+    let background_image: id = msg![env; coder decodeObjectForKey:bg_key];
 
     retain(env, title);
     retain(env, title_color);
+    retain(env, image);
+    retain(env, background_image);
     let host_obj = env.objc.borrow_mut::<UIButtonContentHostObject>(this);
     host_obj.title = title;
     host_obj.title_color = title_color;
+    host_obj.image = image;
+    host_obj.background_image = background_image;
 
     this
 }
 
 - (id)title {
     env.objc.borrow::<UIButtonContentHostObject>(this).title
+}
+- (id)image {
+    env.objc.borrow::<UIButtonContentHostObject>(this).image
+}
+- (id)backgroundImage {
+    env.objc.borrow::<UIButtonContentHostObject>(this).background_image
 }
 - (id)titleColor {
     env.objc.borrow::<UIButtonContentHostObject>(this).title_color
@@ -450,12 +519,16 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let &UIButtonContentHostObject {
         title,
-        title_color
+        title_color,
+        image,
+        background_image,
     } = env.objc.borrow(this);
     release(env, title);
     release(env, title_color);
+    release(env, image);
+    release(env, background_image);
 
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end

@@ -157,6 +157,17 @@ pub const CLASSES: ClassExports = objc_classes! {
     todo_objc_setter!(this, visible);
 }
 
+// Only web URLs can go to the host browser; other apps (weixin://, etc.)
+// aren't installed.
+- (bool)canOpenURL:(id)url { // NSURL
+    if url == nil {
+        return false;
+    }
+    let s: id = msg![env; url absoluteString];
+    let s = ns_string::to_rust_string(env, s).to_ascii_lowercase();
+    s.starts_with("http://") || s.starts_with("https://")
+}
+
 - (bool)openURL:(id)url { // NSURL
     let ns_string = msg![env; url absoluteString];
     let url_string = ns_string::to_rust_string(env, ns_string);

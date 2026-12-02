@@ -57,7 +57,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
     CGFontRelease(env, host_obj.font);
 
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end
@@ -394,6 +394,7 @@ fn CGContextShowGlyphsAtPoint(
                 fill_color,
                 /* clip_x: */ None,
                 /* clip_y: */ None,
+                /* scale: */ 1.0,
             )
         },
     );

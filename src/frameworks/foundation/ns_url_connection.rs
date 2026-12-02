@@ -47,6 +47,31 @@ pub const CLASSES: ClassExports = objc_classes! {
     nil
 }
 
+// iOS 5+. There's no network, so the handler gets "not connected", later on
+// the run loop as on a real device that's offline.
++ (())sendAsynchronousRequest:(id)request // NSURLRequest *
+                        queue:(id)_queue // NSOperationQueue *
+            completionHandler:(id)handler { // void (^)(NSURLResponse*, NSData*, NSError*)
+    log!(
+        "[NSURLConnection sendAsynchronousRequest:'{}'] -> offline error",
+        url_string_from_request(env, request),
+    );
+    if handler == nil {
+        return;
+    }
+    let domain = ns_string::get_static_str(env, NSURLErrorDomain);
+    let error: id = msg_class![env; NSError alloc];
+    let error: id = msg![env; error initWithDomain:domain code:NSURLErrorNotConnectedToInternet userInfo:nil];
+    let call = crate::objc::blocks::new_deferred_block_call_n(
+        env, handler, &[0, 0, error.to_bits()], &[error],
+    );
+    release(env, error);
+    let run_loop: id = msg_class![env; NSRunLoop mainRunLoop];
+    let sel = env.objc.lookup_selector("invoke").unwrap();
+    crate::frameworks::foundation::ns_run_loop::add_perform_request(env, run_loop, call, sel, nil, None, false);
+    release(env, call);
+}
+
 + (id)connectionWithRequest:(id)request // NSURLRequest *
                    delegate:(id)delegate {
     let new: id = msg![env; this alloc];

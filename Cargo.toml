@@ -58,10 +58,13 @@ symphonia = { version = "0.6.0", default-features = false, features = [
     "aac", "adpcm", "alac", "mp3", "pcm"
 ] }
 quick-xml = "0.38.4"
+# H.264 video decoding for AVPlayer (bundled Cisco OpenH264 source, BSD).
+openh264 = { version = "=0.9.10", default-features = false, features = ["source"] }
 digest = "0.10.7"
 md-5 = "0.10.6"
 sha1 = "0.10.6"
 encoding_rs = "0.8.35"
+regex-lite = "0.1.9"
 # We currently use a fork of rust-sdl2 because we need a fix for Android builds
 # that's not upstream yet.
 # The HIDAPI feature is enabled because rust-sdl2 hides the SDL2 sensor features
@@ -80,6 +83,8 @@ windows-sys = { version = "0.61.0", features = ["Win32_System_Memory"] }
 nibarchive = "0.1.0"
 libc = "0.2.180"
 corosensei = "0.3.2"
+serde_json = "=1.0.91"
+base64 = "=0.22.1"
 uuid = { version = "1.2.2", default-features = false, features = ["v4"] }
 
 [build-dependencies]

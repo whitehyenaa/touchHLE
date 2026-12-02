@@ -354,6 +354,23 @@ fn CGRectIsNull(_env: &mut Environment, rect: CGRect) -> bool {
     rect == CGRectNull
 }
 
+fn CGRectIsEmpty(_env: &mut Environment, rect: CGRect) -> bool {
+    rect == CGRectNull || rect.size.width == 0.0 || rect.size.height == 0.0
+}
+
+fn CGRectStandardize(_env: &mut Environment, rect: CGRect) -> CGRect {
+    let CGRect { mut origin, mut size } = rect;
+    if size.width < 0.0 {
+        origin.x += size.width;
+        size.width = -size.width;
+    }
+    if size.height < 0.0 {
+        origin.y += size.height;
+        size.height = -size.height;
+    }
+    CGRect { origin, size }
+}
+
 fn CGRectOffset(_env: &mut Environment, rect: CGRect, dx: CGFloat, dy: CGFloat) -> CGRect {
     assert!(rect != CGRectNull); // TODO
     CGRect {
@@ -424,6 +441,8 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGRectGetWidth(_)),
     export_c_func!(CGRectMake(_, _, _, _)),
     export_c_func!(CGRectIsNull(_)),
+    export_c_func!(CGRectIsEmpty(_)),
+    export_c_func!(CGRectStandardize(_)),
     export_c_func!(CGRectOffset(_, _, _)),
     export_c_func!(CGRectInset(_, _, _)),
     export_c_func!(CGRectIntegral(_)),

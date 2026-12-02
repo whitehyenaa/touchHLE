@@ -16,7 +16,7 @@ use crate::frameworks::core_foundation::cf_string::{
     CFStringRef,
 };
 use crate::frameworks::foundation::ns_string::{
-    get_static_str, to_rust_string, NSUTF8StringEncoding,
+    from_rust_string, get_static_str, to_rust_string, NSUTF8StringEncoding,
 };
 use crate::frameworks::foundation::NSUInteger;
 use crate::mem::{ConstPtr, MutPtr, Ptr};
@@ -194,7 +194,90 @@ fn CFURLHasDirectoryPath(env: &mut Environment, url: CFURLRef) -> bool {
         || msg![env; last isEqual:(get_static_str(env, ".."))]
 }
 
+/// Percent-escape bytes that are illegal in a URL (and those in `escape`),
+/// except those in `keep`. Legal = RFC 2396 unreserved + reserved, '%', '#'.
+pub fn percent_escape(s: &str, keep: &str, escape: &str) -> String {
+    let mut out = String::new();
+    for &b in s.as_bytes() {
+        let legal = b.is_ascii_alphanumeric() || b"-_.~!*'();:@&=+$,/?%#".contains(&b);
+        let force = escape.as_bytes().contains(&b);
+        if keep.as_bytes().contains(&b) || (legal && !force) {
+            out.push(b as char);
+        } else {
+            out += &format!("%{b:02X}");
+        }
+    }
+    out
+}
+
+/// Decode %XX sequences (except ones decoding to bytes in `keep`). None for
+/// malformed escapes or non-UTF-8 output, as CF does.
+pub fn percent_unescape(s: &str, keep: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        if b[i] == b'%' {
+            let v = u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?;
+            if keep.as_bytes().contains(&v) {
+                out.extend_from_slice(&b[i..i + 3]);
+            } else {
+                out.push(v);
+            }
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn cf_str_or_empty(env: &mut Environment, s: CFStringRef) -> String {
+    if s.is_null() { String::new() } else { to_rust_string(env, s).to_string() }
+}
+
+fn CFURLCreateStringByAddingPercentEscapes(
+    env: &mut Environment,
+    _allocator: CFAllocatorRef,
+    string: CFStringRef,
+    leave_unescaped: CFStringRef,
+    legal_to_escape: CFStringRef,
+    _encoding: CFStringEncoding,
+) -> CFStringRef {
+    let s = cf_str_or_empty(env, string);
+    let keep = cf_str_or_empty(env, leave_unescaped);
+    let escape = cf_str_or_empty(env, legal_to_escape);
+    from_rust_string(env, percent_escape(&s, &keep, &escape))
+}
+
+fn CFURLCreateStringByReplacingPercentEscapes(
+    env: &mut Environment,
+    _allocator: CFAllocatorRef,
+    string: CFStringRef,
+    leave_escaped: CFStringRef,
+) -> CFStringRef {
+    let s = cf_str_or_empty(env, string);
+    let keep = cf_str_or_empty(env, leave_escaped);
+    match percent_unescape(&s, &keep) {
+        Some(out) => from_rust_string(env, out),
+        None => Ptr::null(),
+    }
+}
+
+fn CFURLCreateStringByReplacingPercentEscapesUsingEncoding(
+    env: &mut Environment,
+    allocator: CFAllocatorRef,
+    string: CFStringRef,
+    leave_escaped: CFStringRef,
+    _encoding: CFStringEncoding,
+) -> CFStringRef {
+    CFURLCreateStringByReplacingPercentEscapes(env, allocator, string, leave_escaped)
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(CFURLCreateStringByAddingPercentEscapes(_, _, _, _, _)),
+    export_c_func!(CFURLCreateStringByReplacingPercentEscapes(_, _, _)),
+    export_c_func!(CFURLCreateStringByReplacingPercentEscapesUsingEncoding(_, _, _, _)),
     export_c_func!(CFURLGetFileSystemRepresentation(_, _, _, _)),
     export_c_func!(CFURLCreateFromFileSystemRepresentation(_, _, _, _)),
     export_c_func!(CFURLCreateWithBytes(_, _, _, _, _)),
@@ -206,3 +289,18 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFURLCreateCopyDeletingLastPathComponent(_, _)),
     export_c_func!(CFURLHasDirectoryPath(_)),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::{percent_escape, percent_unescape};
+
+    #[test]
+    fn percent_escapes_round_trip() {
+        // Typical OAuth-style call: also escape reserved delimiters.
+        assert_eq!(percent_escape("a b&c=é", "", "!*'();:@&=+$,/?%#[]"), "a%20b%26c%3D%C3%A9");
+        assert_eq!(percent_escape("http://x.com/a b", "", ""), "http://x.com/a%20b");
+        assert_eq!(percent_unescape("a%20b%26c%3D%C3%A9", "").as_deref(), Some("a b&c=é"));
+        assert_eq!(percent_unescape("a%2Fb", "/").as_deref(), Some("a%2Fb"));
+        assert_eq!(percent_unescape("bad%zz", ""), None);
+    }
+}

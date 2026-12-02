@@ -241,6 +241,14 @@ fn arc4random(env: &mut Environment) -> u32 {
     env.libc_state.stdlib.arc4random
 }
 
+fn arc4random_uniform(env: &mut Environment, upper_bound: u32) -> u32 {
+    // ponytail: modulo bias is negligible for game dice rolls.
+    if upper_bound < 2 {
+        return 0;
+    }
+    arc4random(env) % upper_bound
+}
+
 #[allow(non_camel_case_types)]
 #[derive(Debug)]
 #[repr(C, packed)]
@@ -470,6 +478,17 @@ fn strtoull(
     }
 }
 
+fn strtoll(
+    env: &mut Environment,
+    str: ConstPtr<u8>,
+    endptr: MutPtr<MutPtr<u8>>,
+    base: i32,
+) -> i64 {
+    // Same parse as strtoull, reinterpreted: "-5" -> wrapping_neg(5) -> -5.
+    // ponytail: no LLONG_MAX/LLONG_MIN clamping on overflow.
+    strtoull(env, str, endptr, base) as i64
+}
+
 fn strtol(env: &mut Environment, str: ConstPtr<u8>, endptr: MutPtr<MutPtr<u8>>, base: i32) -> i32 {
     // TODO: handle errno properly
     set_errno(env, 0);
@@ -674,6 +693,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(srandom(_)),
     export_c_func!(random()),
     export_c_func!(arc4random()),
+    export_c_func!(arc4random_uniform(_)),
     export_c_func!(div(_, _)),
     export_c_func!(getenv(_)),
     export_c_func!(setenv(_, _, _)),
@@ -685,6 +705,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(wcstoul(_, _, _)),
     export_c_func!(strtoull(_, _, _)),
     export_c_func!(strtol(_, _, _)),
+    export_c_func!(strtoll(_, _, _)),
     export_c_func!(wcstol(_, _, _)),
     export_c_func!(realpath(_, _)),
     export_c_func_aliased!("realpath$DARWIN_EXTSN", realpath(_, _)),

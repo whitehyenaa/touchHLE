@@ -105,7 +105,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     } = env.objc.borrow(this);
     release(env, target);
     release(env, user_info);
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 - (NSTimeInterval)timeInterval {
@@ -125,11 +125,19 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())invalidate {
     let timer = env.objc.borrow_mut::<NSTimerHostObject>(this);
+    // Like iOS, drop the target and userInfo now rather than at dealloc:
+    // apps keep timers in ivars and invalidate them on teardown, and holding
+    // the target leaks the whole view controller (timer <-> target cycle).
+    // Taken before remove_timer, which may free the timer.
+    let target = std::mem::replace(&mut timer.target, nil);
+    let user_info = std::mem::replace(&mut timer.user_info, nil);
     // Timer might already be invalid, don't try to remove it twice.
     if timer.due_by.take().is_some() {
         let run_loop = timer.run_loop;
         ns_run_loop::remove_timer(env, run_loop, this);
     }
+    release(env, target);
+    release(env, user_info);
 }
 
 - (())fire {
@@ -143,7 +151,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     let pool: id = msg_class![env; NSAutoreleasePool new];
 
     // Signature should be `- (void)timerDidFire:(NSTimer *)which`.
+    // The callback may invalidate us, which releases the target.
+    retain(env, target);
     let _: () = msg_send(env, (target, selector, this));
+    release(env, target);
 
     release(env, pool);
 
@@ -256,7 +267,10 @@ pub(super) fn handle_timer(env: &mut Environment, timer: id) -> Option<Instant> 
     let pool: id = msg_class![env; NSAutoreleasePool new];
 
     // Signature should be `- (void)timerDidFire:(NSTimer *)which`.
+    // The callback may invalidate the timer, which releases the target.
+    retain(env, target);
     let _: () = msg_send(env, (target, selector, timer));
+    release(env, target);
 
     env.objc
         .borrow_mut::<NSTimerHostObject>(timer)
@@ -266,4 +280,22 @@ pub(super) fn handle_timer(env: &mut Environment, timer: id) -> Option<Instant> 
     release(env, pool);
 
     new_due_by
+}
+
+/// Debug aid (TOUCHHLE_OBJ_STATS): "TargetClass selector valid/invalid".
+pub fn describe(env: &mut Environment, timer: id) -> String {
+    let &NSTimerHostObject { target, selector, due_by, repeats, .. } = env.objc.borrow(timer);
+    let class = if target == nil {
+        "nil".to_string()
+    } else {
+        let c = crate::objc::ObjC::read_isa(target, &env.mem);
+        env.objc.get_class_name(c).to_string()
+    };
+    format!(
+        "{} {} {}{}",
+        class,
+        selector.as_str(&env.mem),
+        if due_by.is_some() { "valid" } else { "invalid" },
+        if repeats { " repeats" } else { "" }
+    )
 }

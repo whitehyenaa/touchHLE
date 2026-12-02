@@ -34,6 +34,8 @@ pub mod core_motion;
 pub mod core_telephony;
 pub mod foundation;
 pub mod game_kit;
+pub mod common_crypto;
+pub mod ios6_compat;
 pub mod media_player;
 pub mod message_ui;
 pub mod openal;
@@ -46,7 +48,7 @@ pub mod uikit;
 #[derive(Default)]
 pub struct State {
     avfoundation: avfoundation::State,
-    audio_toolbox: audio_toolbox::State,
+    pub audio_toolbox: audio_toolbox::State,
     core_animation: core_animation::State,
     foundation: foundation::State,
     media_player: media_player::State,

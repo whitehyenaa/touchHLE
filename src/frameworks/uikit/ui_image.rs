@@ -102,7 +102,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let &UIImageHostObject { cg_image } = env.objc.borrow(this);
     CGImageRelease(env, cg_image);
 
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 - (id)initWithCGImage:(CGImageRef)cg_image {

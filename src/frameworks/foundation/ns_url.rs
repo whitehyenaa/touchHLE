@@ -33,6 +33,57 @@ enum NSURLHostObject {
     OtherURL { ns_string: id },
 }
 impl HostObject for NSURLHostObject {}
+impl NSURLHostObject {
+    fn is_file(&self) -> bool {
+        matches!(self, NSURLHostObject::FileURL { .. })
+    }
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct UrlParts<'a> {
+    scheme: Option<&'a str>,
+    user: Option<&'a str>,
+    password: Option<&'a str>,
+    host: Option<&'a str>,
+    port: Option<&'a str>,
+    path: &'a str,
+    query: Option<&'a str>,
+    fragment: Option<&'a str>,
+}
+
+/// RFC 3986-style split (no validation, no unescaping).
+fn parse_url(s: &str) -> UrlParts<'_> {
+    let mut p = UrlParts::default();
+    let (rest, fragment) = s.split_once('#').map_or((s, None), |(a, f)| (a, Some(f)));
+    p.fragment = fragment;
+    let (rest, query) = rest.split_once('?').map_or((rest, None), |(a, q)| (a, Some(q)));
+    p.query = query;
+    let mut rest = rest;
+    if let Some((scheme, r)) = rest.split_once(':') {
+        if !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) {
+            p.scheme = Some(scheme);
+            rest = r;
+        }
+    }
+    if let Some(r) = rest.strip_prefix("//") {
+        let (auth, path) = r.find('/').map_or((r, ""), |i| (&r[..i], &r[i..]));
+        rest = path;
+        let host_port = match auth.rsplit_once('@') {
+            Some((userinfo, hp)) => {
+                let (u, pw) = userinfo.split_once(':').map_or((userinfo, None), |(u, pw)| (u, Some(pw)));
+                p.user = Some(u);
+                p.password = pw;
+                hp
+            }
+            None => auth,
+        };
+        let (host, port) = host_port.rsplit_once(':').map_or((host_port, None), |(h, pt)| (h, Some(pt)));
+        p.host = Some(host);
+        p.port = port;
+    }
+    p.path = rest;
+    p
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
@@ -69,7 +120,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         NSURLHostObject::FileURL { ns_string, .. } => release(env, ns_string),
         NSURLHostObject::OtherURL { ns_string } => release(env, ns_string),
     }
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 // NSCopying implementation
@@ -131,11 +182,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     match *env.objc.borrow(this) {
         NSURLHostObject::FileURL { ns_string, .. } => ns_string,
         NSURLHostObject::OtherURL { ns_string } => {
-            // TODO: Support full URLs, not only ones that are just a path.
+            let s = to_rust_string(env, ns_string).to_string();
             // FIXME: This should do unescaping.
-            // TODO: Avoid copy.
-            assert!(to_rust_string(env, ns_string).starts_with('/'));
-            ns_string
+            if s.starts_with('/') {
+                return ns_string;
+            }
+            let path = parse_url(&s).path.to_string();
+            let path = from_rust_string(env, path);
+            autorelease(env, path)
         },
     }
 }
@@ -144,12 +198,44 @@ pub const CLASSES: ClassExports = objc_classes! {
     match *env.objc.borrow(this) {
         // FIXME: don't assume URL is already absolute
         NSURLHostObject::FileURL { ns_string, .. } => ns_string,
-        NSURLHostObject::OtherURL { ns_string } => {
-            // TODO: full RFC 1808 resolution
-            assert!(to_rust_string(env, ns_string).starts_with("http"));
-            ns_string
-        },
+        // ponytail: relative URLs (no base support) are returned as-is.
+        NSURLHostObject::OtherURL { ns_string } => ns_string,
     }
+}
+
+// URL components: substrings of "scheme://user:pass@host:port/path?query#fragment".
+- (id)scheme {
+    if env.objc.borrow::<NSURLHostObject>(this).is_file() {
+        return get_static_str(env, "file");
+    }
+    url_part(env, this, |s| parse_url(s).scheme)
+}
+- (id)host { url_part(env, this, |s| parse_url(s).host) }
+- (id)user { url_part(env, this, |s| parse_url(s).user) }
+- (id)password { url_part(env, this, |s| parse_url(s).password) }
+- (id)query { url_part(env, this, |s| parse_url(s).query) }
+- (id)fragment { url_part(env, this, |s| parse_url(s).fragment) }
+- (id)port {
+    let s: id = msg![env; this absoluteString];
+    let s = to_rust_string(env, s).to_string();
+    match parse_url(&s).port.and_then(|p| p.parse::<i32>().ok()) {
+        Some(p) => msg_class![env; NSNumber numberWithInt:p],
+        None => nil,
+    }
+}
+- (id)relativeString {
+    msg![env; this absoluteString]
+}
+- (id)baseURL {
+    nil
+}
+- (id)lastPathComponent {
+    let path: id = msg![env; this path];
+    msg![env; path lastPathComponent]
+}
+- (id)pathExtension {
+    let path: id = msg![env; this path];
+    msg![env; path pathExtension]
 }
 
 - (id)absoluteURL {
@@ -199,9 +285,31 @@ pub const CLASSES: ClassExports = objc_classes! {
     // TODO
     nil
 }
++ (())setSharedURLCache:(id)_cache {
+    // No networking, so nothing would use it.
+}
+- (id)initWithMemoryCapacity:(NSUInteger)_memory_capacity
+                diskCapacity:(NSUInteger)_disk_capacity
+                    diskPath:(id)_path { // NSString*
+    this
+}
+- (())removeAllCachedResponses {}
 @end
 
 };
+
+/// Substring of the URL's absolute string as an autoreleased NSString, or nil.
+fn url_part(env: &mut Environment, url: id, f: impl Fn(&str) -> Option<&str>) -> id {
+    let s: id = msg![env; url absoluteString];
+    let s = to_rust_string(env, s).to_string();
+    match f(&s) {
+        Some(part) => {
+            let part = from_rust_string(env, part.to_string());
+            autorelease(env, part)
+        }
+        None => nil,
+    }
+}
 
 /// Shortcut for host code, provides a view of a URL as a path.
 /// TODO: Try to avoid allocating a new GuestPathBuf in more cases.
@@ -211,5 +319,24 @@ pub fn to_rust_path(env: &mut Environment, url: id) -> Cow<'static, GuestPath> {
     match to_rust_string(env, path_string) {
         Cow::Borrowed(path) => Cow::Borrowed(path.as_ref()),
         Cow::Owned(path_buf) => Cow::Owned(path_buf.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_url;
+
+    #[test]
+    fn splits_urls() {
+        let p = parse_url("https://bob:pw@api.example.com:8080/v1/x.json?a=1&b=2#top");
+        assert_eq!(
+            (p.scheme, p.user, p.password, p.host, p.port, p.path, p.query, p.fragment),
+            (Some("https"), Some("bob"), Some("pw"), Some("api.example.com"), Some("8080"), "/v1/x.json", Some("a=1&b=2"), Some("top"))
+        );
+        let p = parse_url("http://example.com");
+        assert_eq!((p.host, p.port, p.path), (Some("example.com"), None, ""));
+        let p = parse_url("weixin://app/wx123/");
+        assert_eq!((p.scheme, p.host, p.path), (Some("weixin"), Some("app"), "/wx123/"));
+        assert_eq!(parse_url("/just/a/path").path, "/just/a/path");
     }
 }

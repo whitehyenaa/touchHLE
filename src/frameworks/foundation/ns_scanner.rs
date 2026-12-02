@@ -81,7 +81,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     } = env.objc.borrow(this);
     release(env, string);
     release(env, to_be_skipped);
-    env.objc.dealloc_object(this, &mut env.mem);
+    crate::objc::dispose(env, this);
 }
 
 - (())setCharactersToBeSkipped:(id)to_be_skipped { // NSCharacterSet *

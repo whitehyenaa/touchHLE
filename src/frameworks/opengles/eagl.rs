@@ -195,7 +195,7 @@ pub const CLASSES: ClassExports = objc_classes! {
             release(env, drawable);
         }
     }
-    env.objc.dealloc_object(this, &mut env.mem);
+    crate::objc::dispose(env, this);
 }
 
 - (bool)renderbufferStorage:(NSUInteger)target

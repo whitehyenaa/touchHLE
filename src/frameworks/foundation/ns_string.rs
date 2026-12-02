@@ -445,6 +445,13 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)initWithCString:(ConstPtr<u8>)c_string
              encoding:(NSStringEncoding)encoding {
     assert!(C_STRING_FRIENDLY_ENCODINGS.contains(&encoding), "encoding {encoding}");
+    if c_string.is_null() {
+        // iOS raises NSInvalidArgumentException; the NULL usually comes from
+        // one of our stubs, so returning nil is the more useful failure.
+        log!("Warning: [NSString initWithCString:NULL ...] -> nil");
+        release(env, this);
+        return nil;
+    }
     let len: NSUInteger = env.mem.cstr_at(c_string).len().try_into().unwrap();
     msg![env; this initWithBytes:c_string length:len encoding:encoding]
 }
@@ -1019,16 +1026,23 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)stringByAddingPercentEscapesUsingEncoding:(NSStringEncoding)encoding {
-    assert!(encoding == NSASCIIStringEncoding || encoding == NSUTF8StringEncoding); // TODO: other encodings
-    // TODO: implement escaping as per RFC 2396
+    // ponytail: always UTF-8; other encodings only differ for non-ASCII.
+    let _ = encoding;
     let str = to_rust_string(env, this);
-    // FIXME: figure out why '[' and ']' are escaped on iOS simulator
-    assert!(str.as_bytes().iter().all(|byte| {
-        (byte.is_ascii_alphanumeric() || b"-_.~".contains(byte)) // unreserved
-        || b"!*'();:@&=+$,/?%#".contains(byte) // reserved
-    }));
-    let new: id = msg![env; this copy];
+    let escaped = crate::frameworks::core_foundation::cf_url::percent_escape(&str, "", "");
+    let new = from_rust_string(env, escaped);
     autorelease(env, new)
+}
+
+- (id)stringByReplacingPercentEscapesUsingEncoding:(NSStringEncoding)_encoding {
+    let str = to_rust_string(env, this);
+    match crate::frameworks::core_foundation::cf_url::percent_unescape(&str, "") {
+        Some(s) => {
+            let new = from_rust_string(env, s);
+            autorelease(env, new)
+        }
+        None => nil,
+    }
 }
 
 - (id)stringByAppendingPathComponent:(id)component { // NSString*
@@ -1254,6 +1268,21 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, res)
 }
 
+- (id)capitalizedString {
+    // First letter of each whitespace-separated word upper, the rest lower.
+    let mut prev_space = true;
+    let str: String = to_rust_string(env, this)
+        .chars()
+        .flat_map(|c| {
+            let out: Vec<char> = if prev_space { c.to_uppercase().collect() } else { c.to_lowercase().collect() };
+            prev_space = c.is_whitespace();
+            out
+        })
+        .collect();
+    let res = from_rust_string(env, str);
+    autorelease(env, res)
+}
+
 @end
 
 // NSMutableString is an abstract class. A subclass must everything
@@ -1384,8 +1413,17 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)initWithBytes:(ConstPtr<u8>)bytes
              length:(NSUInteger)len
            encoding:(NSStringEncoding)encoding {
-    // TODO: error handling
     let slice = env.mem.bytes_at(bytes, len);
+    // Invalid input gives nil, as on iOS (apps probe encodings this way).
+    let invalid = match encoding {
+        NSUTF8StringEncoding => std::str::from_utf8(slice).is_err(),
+        NSASCIIStringEncoding => !slice.is_ascii(),
+        _ => false,
+    };
+    if invalid {
+        release(env, this);
+        return nil;
+    }
     let host_object = StringHostObject::decode(Cow::Borrowed(slice), encoding);
 
     *env.objc.borrow_mut(this) = host_object;
@@ -1439,7 +1477,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     // TODO: avoid copy?
     let path = to_rust_string(env, path);
     let Ok(bytes) = env.fs.read(GuestPath::new(&path)) else {
-        assert!(error.is_null()); // TODO: error handling
+        if !error.is_null() {
+            // NSFileReadNoSuchFileError
+            let domain = get_static_str(env, "NSCocoaErrorDomain");
+            let err: id = msg_class![env; NSError errorWithDomain:domain code:(260 as NSInteger) userInfo:nil];
+            env.mem.write(error, err);
+        }
         release(env, this);
         return nil;
     };
@@ -1455,7 +1498,12 @@ pub const CLASSES: ClassExports = objc_classes! {
                        error:(MutPtr<id>)error { // NSError**
     let data: id = msg_class![env; NSData dataWithContentsOfURL:url];
     if data == nil {
-        assert!(error.is_null()); // TODO: error handling
+        if !error.is_null() {
+            // NSFileReadNoSuchFileError
+            let domain = get_static_str(env, "NSCocoaErrorDomain");
+            let err: id = msg_class![env; NSError errorWithDomain:domain code:(260 as NSInteger) userInfo:nil];
+            env.mem.write(error, err);
+        }
         release(env, this);
         return nil;
     }
@@ -1604,8 +1652,17 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)initWithBytes:(ConstPtr<u8>)bytes
              length:(NSUInteger)len
            encoding:(NSStringEncoding)encoding {
-    // TODO: error handling
     let slice = env.mem.bytes_at(bytes, len);
+    // Invalid input gives nil, as on iOS (apps probe encodings this way).
+    let invalid = match encoding {
+        NSUTF8StringEncoding => std::str::from_utf8(slice).is_err(),
+        NSASCIIStringEncoding => !slice.is_ascii(),
+        _ => false,
+    };
+    if invalid {
+        release(env, this);
+        return nil;
+    }
     let host_object = StringHostObject::decode(Cow::Borrowed(slice), encoding);
 
     *env.objc.borrow_mut(this) = host_object;

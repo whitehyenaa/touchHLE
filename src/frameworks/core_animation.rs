@@ -13,6 +13,7 @@ pub mod ca_display_link;
 pub mod ca_eagl_layer;
 pub mod ca_layer;
 pub mod ca_media_timing_function;
+pub mod ca_shape_layer;
 pub mod ca_transaction;
 
 mod animation;
@@ -37,6 +38,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ca_eagl_layer::CLASSES,
         ca_layer::CLASSES,
         ca_media_timing_function::CLASSES,
+        ca_shape_layer::CLASSES,
         ca_transaction::CLASSES,
     ],
     constant_exports: &[

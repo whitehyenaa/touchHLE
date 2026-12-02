@@ -85,7 +85,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let &CADisplayLinkHostObject { target, .. } = env.objc.borrow(this);
     release(env, target);
-    env.objc.dealloc_object(this, &mut env.mem);
+    crate::objc::dispose(env, this);
 }
 
 - (())_touchHLE_displayLinkTimerDidFire:(id)timer { // NSTimer *

@@ -183,6 +183,21 @@ impl Bundle {
                 .get("CFBundleIconFiles")
                 .and_then(|v| v.as_array())
                 .and_then(|a| Self::find_icon(a))
+        }).or_else(|| {
+            // iOS 5+: CFBundleIcons -> CFBundlePrimaryIcon -> CFBundleIconFiles.
+            // Prefer the 57pt iPhone icon, else the last (largest) listed.
+            let files = self
+                .plist
+                .get("CFBundleIcons")?
+                .as_dictionary()?
+                .get("CFBundlePrimaryIcon")?
+                .as_dictionary()?
+                .get("CFBundleIconFiles")?
+                .as_array()?;
+            files
+                .iter()
+                .find(|v| v.as_string().is_some_and(|s| s.contains("57")))
+                .or(files.last())
         }) {
             if filename
                 .as_string()
@@ -204,7 +219,10 @@ impl Bundle {
     /// display.
     pub fn load_icon(&self, fs: &Fs) -> Result<Image, String> {
         let bytes = if let Some(path) = self.icon_path() {
-            fs.read(path)
+            // Some apps only ship the Retina variant of the listed icon.
+            let retina = path.as_str().strip_suffix(".png").map(|p| format!("{p}@2x.png"));
+            fs.read(&path)
+                .or_else(|e| retina.map_or(Err(e), |r| fs.read(GuestPath::new(&r))))
                 .map_err(|_| "Could not read icon file".to_string())?
         } else {
             // No explicit icon was specified in the plist; fall back to

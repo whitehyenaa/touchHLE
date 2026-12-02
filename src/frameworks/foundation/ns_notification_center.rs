@@ -27,6 +27,12 @@ struct Observer {
     object: id,
 }
 
+/// Holds the block for `addObserverForName:object:queue:usingBlock:`.
+struct BlockObserverHostObject {
+    block: id,
+}
+impl HostObject for BlockObserverHostObject {}
+
 struct NSNotificationCenterHostObject {
     observers: HashMap<Option<Cow<'static, str>>, Vec<Observer>>,
 }
@@ -61,7 +67,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     for observer in observers.values().flatten() {
         release(env, observer.object);
     }
-    env.objc.dealloc_object(this, &mut env.mem);
+    crate::objc::dispose(env, this);
 }
 
 - (())addObserver:(id)observer
@@ -215,6 +221,38 @@ pub const CLASSES: ClassExports = objc_classes! {
                                                       userInfo:user_info];
     let _: () = msg![env; this postNotification:notification];
     release(env, notification);
+}
+
+- (id)addObserverForName:(NSNotificationName)name
+                  object:(id)object
+                   queue:(id)_queue // NSOperationQueue*, ignored: always delivered inline
+              usingBlock:(id)block {
+    let block = crate::objc::blocks::_Block_copy(env, block);
+    let host_object = Box::new(BlockObserverHostObject { block });
+    let class = env.objc.get_known_class("_touchHLE_NSBlockObserver", &mut env.mem);
+    let observer = env.objc.alloc_object(class, host_object, &mut env.mem);
+    let sel = env.objc.lookup_selector("_touchHLE_handleNotification:").unwrap();
+    let _: () = msg![env; this addObserver:observer selector:sel name:name object:object];
+    // The center owns this token (Apple retains it); the caller's reference is
+    // autoreleased. ponytail: never freed, even after removeObserver:.
+    retain(env, observer);
+    crate::objc::autorelease(env, observer)
+}
+
+@end
+
+@implementation _touchHLE_NSBlockObserver: NSObject
+
+- (())_touchHLE_handleNotification:(id)notification {
+    let block = env.objc.borrow::<BlockObserverHostObject>(this).block;
+    let f = crate::objc::blocks::block_invoke_fn(env, block);
+    let () = crate::abi::CallFromHost::call_from_host(&f, env, (block, notification));
+}
+
+- (())dealloc {
+    let block = env.objc.borrow::<BlockObserverHostObject>(this).block;
+    release(env, block);
+    crate::objc::dispose(env, this);
 }
 
 @end

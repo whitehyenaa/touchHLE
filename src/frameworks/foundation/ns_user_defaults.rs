@@ -111,7 +111,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let registration_domain_dict = env.objc.borrow::<NSUserDefaultsHostObject>(this).registration_domain_dict;
     release(env, registration_domain_dict);
 
-    env.objc.dealloc_object(this, &mut env.mem);
+    crate::objc::dispose(env, this);
 }
 
 - (id)dictionaryRepresentation { // NSDictionary *
@@ -176,6 +176,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())setObject:(id)object
          forKey:(id)key { // NSString*
+    // Apple: setting nil is equivalent to removeObjectForKey:.
+    if object == nil {
+        return msg![env; this removeObjectForKey:key];
+    }
     // Only app domain gets affected!
     let dict = env.objc.borrow::<NSUserDefaultsHostObject>(this).app_domain_dict;
     msg![env; dict setObject:object forKey:key]

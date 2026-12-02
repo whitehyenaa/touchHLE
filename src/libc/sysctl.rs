@@ -24,6 +24,7 @@ const KERN_OSREV: i32 = 3;
 const KERN_VERSION: i32 = 4;
 const KERN_HOSTNAME: i32 = 10;
 const KERN_PROC: i32 = 14;
+const KERN_BOOTTIME: i32 = 21;
 const KERN_OSVERSION: i32 = 65;
 
 // KERN_PROC
@@ -52,7 +53,7 @@ enum SysCtlNamePath {
 // Clippy complains about the type.
 // Below values corresponds to the original iPhone.
 // Reference https://www.mail-archive.com/misc@openbsd.org/msg80988.html
-static SYSCTL_VALUES: [(SysCtlNamePath, &str, SysInfoType); 18] = [
+static SYSCTL_VALUES: [(SysCtlNamePath, &str, SysInfoType); 19] = [
     // Generic CPU, I/O
     (SysCtlNamePath::Length2(CTL_HW, HW_MACHINE), "hw.machine", SysInfoType::String(b"iPhone1,1")),
     (SysCtlNamePath::Length2(CTL_HW, HW_MODEL), "hw.model", SysInfoType::String(b"M68AP")),
@@ -72,6 +73,9 @@ static SYSCTL_VALUES: [(SysCtlNamePath, &str, SysInfoType); 18] = [
     (SysCtlNamePath::Length2(CTL_KERN, KERN_HOSTNAME), "kern.hostname", SysInfoType::String(b"touchHLE")), // this is arbitrary
     (SysCtlNamePath::Length2(CTL_KERN, KERN_VERSION), "kern.version", SysInfoType::String(b"Darwin Kernel Version 10.0.0d3: Wed May 13 22:11:58 PDT 2009; root:xnu-1357.2.89~4/RELEASE_ARM_S5L8900X")),
     (SysCtlNamePath::Length2(CTL_KERN, KERN_OSVERSION), "kern.osversion", SysInfoType::String(b"7A341")),
+    // struct timeval {tv_sec, tv_usec} as one little-endian i64: tv_usec = 0.
+    // ponytail: fixed boot time (2024-01-01); compute from host start if uptime matters.
+    (SysCtlNamePath::Length2(CTL_KERN, KERN_BOOTTIME), "kern.boottime", SysInfoType::Int64(1_704_067_200)),
     // Last 0 here is an unnamed placeholder
     (SysCtlNamePath::Length4(CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0), "kern.proc.all", SysInfoType::Struct),
 ];
@@ -169,6 +173,19 @@ fn sysctl(
                 set_errno(env, ENOENT);
                 log!("TODO: sysctl() for 'kern.proc.all', returning -1");
                 return -1;
+            }
+            if (name0, name1, name2) == (CTL_KERN, KERN_PROC, 1) {
+                // kern.proc.pid: debugger checks read kinfo_proc.p_flag for
+                // P_TRACED. A zeroed struct means "not traced".
+                const KINFO_PROC_SIZE: GuestUSize = 648; // 32-bit ARM
+                if !oldp.is_null() {
+                    let len = env.mem.read(oldlenp).min(KINFO_PROC_SIZE);
+                    env.mem.bytes_at_mut(oldp.cast(), len).fill(0);
+                }
+                if !oldlenp.is_null() {
+                    env.mem.write(oldlenp, KINFO_PROC_SIZE);
+                }
+                return 0;
             }
             sysctl_generic(
                 env,

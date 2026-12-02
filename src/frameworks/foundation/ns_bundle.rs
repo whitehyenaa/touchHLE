@@ -75,9 +75,44 @@ pub const CLASSES: ClassExports = objc_classes! {
    }
 }
 
++ (id)bundleWithPath:(id)path { // NSString*
+    let new: id = msg![env; this alloc];
+    let new: id = msg![env; new initWithPath:path];
+    autorelease(env, new)
+}
+
++ (id)allocWithZone:(NSZonePtr)_zone {
+    let host_object = NSBundleHostObject {
+        bundle: None,
+        bundle_path: nil,
+        bundle_identifier: nil,
+        bundle_url: None,
+        info_dictionary: None,
+    };
+    env.objc.alloc_object(this, Box::new(host_object), &mut env.mem)
+}
+
 + (id)preferredLocalizationsFromArray:(id)localizations_array { // NSArray<NSString *> *
     let preferredLocalizations = CFBundleCopyPreferredLocalizationsFromArray(env, localizations_array);
     autorelease(env, preferredLocalizations)
+}
+
+// Secondary bundles (e.g. an SDK's resource .bundle directory). Only path-based
+// lookups are supported; nothing is loaded from them.
+- (id)initWithPath:(id)path { // NSString*
+    let file_manager: id = msg_class![env; NSFileManager defaultManager];
+    if path == nil || !msg![env; file_manager fileExistsAtPath:path] {
+        release(env, this);
+        return nil;
+    }
+    let path: id = msg![env; path copy];
+    env.objc.borrow_mut::<NSBundleHostObject>(this).bundle_path = path;
+    let id_key = ns_string::get_static_str(env, "CFBundleIdentifier");
+    let info: id = msg![env; this infoDictionary];
+    let identifier: id = msg![env; info objectForKey:id_key];
+    retain(env, identifier);
+    env.objc.borrow_mut::<NSBundleHostObject>(this).bundle_identifier = identifier;
+    this
 }
 
 - (())dealloc {
@@ -94,7 +129,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     if let Some(info_dictionary) = info_dictionary {
         release(env, info_dictionary);
     }
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 - (id)bundlePath {

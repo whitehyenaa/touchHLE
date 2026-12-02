@@ -51,6 +51,30 @@ struct UIColorHostObject {
 }
 impl HostObject for UIColorHostObject {}
 
+/// Hue/saturation/value in 0..=1 to RGB (hue wraps).
+fn hsv_to_rgb(h: CGFloat, s: CGFloat, v: CGFloat) -> (CGFloat, CGFloat, CGFloat) {
+    let h = (h.rem_euclid(1.0)) * 6.0;
+    let c = v * s;
+    let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    (r + m, g + m, b + m)
+}
+
+#[test]
+fn test_hsv_to_rgb() {
+    assert_eq!(hsv_to_rgb(0.0, 1.0, 1.0), (1.0, 0.0, 0.0));
+    assert_eq!(hsv_to_rgb(1.0 / 3.0, 1.0, 1.0).1, 1.0);
+    assert_eq!(hsv_to_rgb(0.5, 0.0, 0.5), (0.5, 0.5, 0.5));
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -79,12 +103,44 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, new)
 }
 
+// The compositor tiles the image; the average colour is what getRed: etc.
+// report, and what's used where patterns aren't drawn (rounded corners).
++ (id)colorWithPatternImage:(id)image { // UIImage*
+    let cg_image: crate::frameworks::core_graphics::cg_image::CGImageRef = msg![env; image CGImage];
+    let (mut sum, mut n) = ([0f64; 4], 0f64);
+    if cg_image != nil {
+        let img = crate::frameworks::core_graphics::cg_image::borrow_image(&env.objc, cg_image);
+        for px in img.pixels().chunks_exact(4) {
+            for (acc, &c) in sum.iter_mut().zip(px) {
+                *acc += c as f64 / 255.0;
+            }
+            n += 1.0;
+        }
+    }
+    let a = if n > 0.0 { sum[3] / n } else { 0.0 };
+    // Un-premultiply the averaged colour.
+    let ch = |c: f64| if a > 0.0 { (c / n / a) as CGFloat } else { 0.0 };
+    let average = (ch(sum[0]), ch(sum[1]), ch(sum[2]), a as CGFloat);
+    if cg_image == nil {
+        return msg![env; this colorWithRed:(average.0) green:(average.1) blue:(average.2) alpha:(average.3)];
+    }
+    let size: crate::frameworks::core_graphics::CGSize = msg![env; image size];
+    let cg_color = cg_color::from_pattern(env, cg_image, (size.width, size.height), average);
+    let new: id = msg![env; this colorWithCGColor:cg_color];
+    CGColorRelease(env, cg_color);
+    new
+}
+
 + (id)colorWithWhite:(CGFloat)w alpha:(CGFloat)a {
     let new: id = msg![env; this alloc];
     let new: id = msg![env; new initWithWhite:w alpha:a];
     autorelease(env, new)
 }
 
++ (id)colorWithHue:(CGFloat)h saturation:(CGFloat)s brightness:(CGFloat)v alpha:(CGFloat)a {
+    let (r, g, b) = hsv_to_rgb(h, s, v);
+    msg![env; this colorWithRed:r green:g blue:b alpha:a]
+}
 + (id)clearColor    { get_standard_color(env, _cmd, 0.0, 0.0, 0.0, 0.0) }
 + (id)blackColor    { get_standard_color(env, _cmd, 0.0, 0.0, 0.0, 1.0) }
 + (id)whiteColor    { get_standard_color(env, _cmd, 1.0, 1.0, 1.0, 1.0) }
@@ -108,6 +164,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (id)yellowColor   { get_standard_color(env, _cmd, 1.0, 1.0, 0.0, 1.0) }
 
 // TODO: more initializers, set methods, more accessors
+
+// Immutable, so a copy is the same object.
+- (id)copyWithZone:(NSZonePtr)_zone {
+    crate::objc::retain(env, this)
+}
 
 - (id)initWithCGColor:(CGColorRef)cg_color {
     CGColorRetain(env, cg_color);
@@ -175,7 +236,22 @@ pub const CLASSES: ClassExports = objc_classes! {
 
             msg![env; this initWithWhite:w alpha:a]
         }
-        _ => unimplemented!()
+        _ => {
+            let key_ns_string = get_static_str(env, "UIPatternImage");
+            let image: id = msg![env; coder decodeObjectForKey:key_ns_string];
+            if image != nil {
+                let class: id = msg![env; this class];
+                let pattern: id = msg![env; class colorWithPatternImage:image];
+                let cg_color = env.objc.borrow::<UIColorHostObject>(pattern).cg_color;
+                CGColorRetain(env, cg_color);
+                env.objc.borrow_mut::<UIColorHostObject>(this).cg_color = cg_color;
+                return this;
+            }
+            // ponytail: system/catalog colours aren't decoded; clear is the
+            // least visible wrong answer. Decode UISystemColorName if needed.
+            log!("TODO: [(UIColor*){:?} initWithCoder:] with {} components, using clear", this, count);
+            msg![env; this initWithRed:(0.0 as CGFloat) green:(0.0 as CGFloat) blue:(0.0 as CGFloat) alpha:(0.0 as CGFloat)]
+        }
     }
 }
 
@@ -212,7 +288,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let color = env.objc.borrow_mut::<UIColorHostObject>(this).cg_color;
     CGColorRelease(env, color);
 
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 - (id)colorWithAlphaComponent:(CGFloat)a {

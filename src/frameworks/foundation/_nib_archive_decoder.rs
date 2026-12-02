@@ -92,7 +92,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         release(env, object);
     }
 
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 // TODO: implement calls to delegate methods
@@ -114,41 +114,20 @@ pub const CLASSES: ClassExports = objc_classes! {
 // if the key is unknown.
 
 - (bool)decodeBoolForKey:(id)key { // NSString *
-    get_value_to_decode_for_key(env, this, key).is_some_and(|value| {
-        let &ValueVariant::Bool(b) = value.value() else {
-            unreachable!()
-        };
-        b
-    })
+    get_value_to_decode_for_key(env, this, key).is_some_and(|value| nib_number(value.value()) != 0.0)
 }
 
 - (f32)decodeFloatForKey:(id)key { // NSString *
     // TODO: Check bounds, raise NSRangeException if it doesn't fit
-    get_value_to_decode_for_key(env, this, key).map_or(
-        0.0,
-        |value| {
-            let &ValueVariant::Float(f) = value.value() else {
-                unreachable!()
-            };
-            f
-        }
-    )
+    get_value_to_decode_for_key(env, this, key).map_or(0.0, |value| nib_number(value.value()) as f32)
+}
+- (f64)decodeDoubleForKey:(id)key { // NSString *
+    get_value_to_decode_for_key(env, this, key).map_or(0.0, |value| nib_number(value.value()))
 }
 
 - (NSInteger)decodeIntegerForKey:(id)key { // NSString *
     // TODO: Check bounds, raise NSRangeException if it doesn't fit
-    get_value_to_decode_for_key(env, this, key).map_or(
-        0,
-        |value| {
-            match value.value() {
-                ValueVariant::Int8(i) => (*i).into(),
-                ValueVariant::Int16(i) => (*i).into(),
-                ValueVariant::Int32(i) => *i,
-                ValueVariant::Int64(i) => (*i).try_into().unwrap(),
-                _ => unreachable!() // Not sure what should happen here?
-            }
-        }
-    )
+    get_value_to_decode_for_key(env, this, key).map_or(0, |value| nib_number(value.value()) as NSInteger)
 }
 - (i32)decodeIntForKey:(id)key { // NSString *
     msg![env; this decodeIntegerForKey:key]
@@ -181,9 +160,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let ValueVariant::Data(data) = val.value() else {
         unreachable!()
     };
-    assert_eq!(6, data[0]);
-    let x = f32::from_le_bytes(data[1..5].try_into().unwrap());
-    let y = f32::from_le_bytes(data[5..9].try_into().unwrap());
+    let [x, y] = nib_floats::<2>(data);
     log_dbg!("decoded CGPoint {} {}", x, y);
     CGPoint { x, y }
 }
@@ -192,11 +169,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let ValueVariant::Data(data) = val.value() else {
         unreachable!()
     };
-    assert_eq!(6, data[0]);
-    let x = f32::from_le_bytes(data[1..5].try_into().unwrap());
-    let y = f32::from_le_bytes(data[5..9].try_into().unwrap());
-    let width = f32::from_le_bytes(data[9..13].try_into().unwrap());
-    let height = f32::from_le_bytes(data[13..17].try_into().unwrap());
+    let [x, y, width, height] = nib_floats::<4>(data);
     log_dbg!("decoded CGRect {} {} {} {}", x, y, width, height);
     CGRect {
         origin: CGPoint { x, y },
@@ -207,6 +180,32 @@ pub const CLASSES: ClassExports = objc_classes! {
 @end
 
 };
+
+/// Any numeric/bool value as f64 (Xcode versions differ in which width they
+/// store, e.g. a float key written as a double or an int).
+fn nib_number(v: &ValueVariant) -> f64 {
+    match *v {
+        ValueVariant::Int8(i) => i.into(),
+        ValueVariant::Int16(i) => i.into(),
+        ValueVariant::Int32(i) => i.into(),
+        ValueVariant::Int64(i) => i as f64,
+        ValueVariant::Bool(b) => b as u8 as f64,
+        ValueVariant::Float(f) => f.into(),
+        ValueVariant::Double(d) => d,
+        ValueVariant::Nil => 0.0,
+        ref other => panic!("NIB value {other:?} isn't a number"),
+    }
+}
+
+/// Geometry blobs: a type byte, then N little-endian floats. 6 = f32 (older
+/// Xcode), 7 = f64 (newer Xcode, even for 32-bit targets).
+fn nib_floats<const N: usize>(data: &[u8]) -> [f32; N] {
+    match data[0] {
+        6 => std::array::from_fn(|i| f32::from_le_bytes(data[1 + i * 4..5 + i * 4].try_into().unwrap())),
+        7 => std::array::from_fn(|i| f64::from_le_bytes(data[1 + i * 8..9 + i * 8].try_into().unwrap()) as f32),
+        t => panic!("unknown NIB geometry encoding {t} ({} bytes)", data.len()),
+    }
+}
 
 fn borrow_host_obj(env: &mut Environment, unarchiver: id) -> &mut NIBArchiveDecoderHostObject {
     env.objc.borrow_mut(unarchiver)

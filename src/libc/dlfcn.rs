@@ -40,11 +40,19 @@ fn dlsym(env: &mut Environment, handle: MutVoidPtr, symbol: ConstPtr<u8>) -> Mut
     // no symbol found, since it most likely indicates a missing host function.
     // TODO: Symbol lookup should be scoped to the specific library requested,
     // where appropriate!
-    let addr = env
+    if let Ok(addr) = env
         .dyld
         .create_proc_address(&mut env.mem, &mut env.cpu, &symbol)
-        .unwrap_or_else(|_| panic!("dlsym() for unimplemented function {symbol}"));
-    Ptr::from_bits(addr.addr_with_thumb_bit())
+    {
+        return Ptr::from_bits(addr.addr_with_thumb_bit());
+    }
+    if let Some(addr) = crate::dyld::Dyld::constant_address(env, &symbol) {
+        return addr.cast_mut();
+    }
+    // Real dlsym() returns NULL for unknown symbols; apps use it to probe for
+    // newer-OS APIs and fall back when absent.
+    log!("Warning: dlsym() for unknown symbol {symbol}, returning NULL");
+    Ptr::null()
 }
 
 fn dlclose(env: &mut Environment, handle: MutVoidPtr) -> i32 {

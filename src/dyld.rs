@@ -486,6 +486,10 @@ impl Dyld {
                 objc.link_class(name, /* is_metaclass: */ true, mem)
                     .cast()
                     .cast_const()
+            } else if let Some(class_name) = crate::objc::blocks::block_isa_for_symbol(name) {
+                objc.link_class(class_name, /* is_metaclass: */ false, mem)
+                    .cast()
+                    .cast_const()
             } else if name == "___CFConstantStringClassReference" {
                 // See ns_string::register_constant_strings
                 nil.cast().cast_const()
@@ -611,20 +615,32 @@ impl Dyld {
 
         let to_link = std::mem::take(&mut env.dyld.constants_to_link_later);
         for (symbol_ptr_ptr, template) in to_link {
-            let symbol_ptr: ConstVoidPtr = match template {
-                HostConstant::NSString(static_str) => {
-                    let string_ptr = ns_string::get_static_str(env, static_str);
-                    let string_ptr_ptr = env.mem.alloc_and_write(string_ptr);
-                    string_ptr_ptr.cast().cast_const()
-                }
-                HostConstant::NullPtr => {
-                    let null_ptr: ConstVoidPtr = Ptr::null();
-                    let null_ptr_ptr = env.mem.alloc_and_write(null_ptr);
-                    null_ptr_ptr.cast().cast_const()
-                }
-                HostConstant::Custom(f) => f(env),
-            };
+            let symbol_ptr = Self::materialize_constant(env, template);
             env.mem.write(symbol_ptr_ptr, symbol_ptr.cast());
+        }
+    }
+
+    /// Address of a host constant's storage, e.g. for `dlsym()`.
+    pub fn constant_address(env: &mut Environment, symbol: &str) -> Option<ConstVoidPtr> {
+        let (_, template) = search_host_dylibs(|dylib| dylib.constant_exports, symbol)?;
+        // ponytail: allocates fresh storage per call (the NSString itself is
+        // shared); cache by symbol if an app dlsym()s in a loop.
+        Some(Self::materialize_constant(env, template))
+    }
+
+    fn materialize_constant(env: &mut Environment, template: &HostConstant) -> ConstVoidPtr {
+        match template {
+            HostConstant::NSString(static_str) => {
+                let string_ptr = ns_string::get_static_str(env, static_str);
+                let string_ptr_ptr = env.mem.alloc_and_write(string_ptr);
+                string_ptr_ptr.cast().cast_const()
+            }
+            HostConstant::NullPtr => {
+                let null_ptr: ConstVoidPtr = Ptr::null();
+                let null_ptr_ptr = env.mem.alloc_and_write(null_ptr);
+                null_ptr_ptr.cast().cast_const()
+            }
+            HostConstant::Custom(f) => f(env),
         }
     }
 

@@ -6,7 +6,7 @@
 //! `UIScrollView`.
 
 pub mod ui_text_view;
-use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
+use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::NSInteger;
 use crate::objc::{
     id, impl_HostObject_with_superclass, msg, nil, objc_classes, todo_objc_setter, ClassExports,
@@ -64,6 +64,23 @@ pub const CLASSES: ClassExports = objc_classes! {
     // TODO
 }
 
+// ponytail: accepted and ignored; our scroll view has no touch-delay,
+// bounce or zoom behaviour to configure.
+- (())setCanCancelContentTouches:(bool)_v {}
+- (bool)canCancelContentTouches { true }
+- (bool)delaysContentTouches { true }
+- (bool)bounces { true }
+- (())setAlwaysBounceVertical:(bool)_v {}
+- (())setAlwaysBounceHorizontal:(bool)_v {}
+- (())setMinimumZoomScale:(CGFloat)_v {}
+- (())setMaximumZoomScale:(CGFloat)_v {}
+- (())setZoomScale:(CGFloat)_v {}
+- (CGFloat)zoomScale { 1.0 }
+- (())setDecelerationRate:(CGFloat)_v {}
+- (bool)isDragging { false }
+- (bool)isDecelerating { false }
+- (bool)isTracking { false }
+
 - (bool)scrollEnabled {
     env.objc.borrow::<UIScrollViewHostObject>(this).scroll_enabled
 }
@@ -101,6 +118,31 @@ pub const CLASSES: ClassExports = objc_classes! {
     bounds.origin = offset;
     () = msg![env; this setBounds:bounds];
     () = msg![env; this setNeedsDisplay];
+}
+
+// ponytail: "animated" scrolls jump instantly.
+- (())setContentOffset:(CGPoint)offset animated:(bool)_animated {
+    () = msg![env; this setContentOffset:offset];
+}
+- (())scrollRectToVisible:(CGRect)rect animated:(bool)_animated {
+    let bounds: CGRect = msg![env; this bounds];
+    let size: CGSize = msg![env; this contentSize];
+    // Minimal scroll per axis so `rect` is inside the visible bounds.
+    let axis = |off: f32, view: f32, start: f32, len: f32, content: f32| {
+        let off = if start < off {
+            start
+        } else if start + len > off + view {
+            start + len - view
+        } else {
+            off
+        };
+        off.min(content - view).max(0.0)
+    };
+    let offset = CGPoint {
+        x: axis(bounds.origin.x, bounds.size.width, rect.origin.x, rect.size.width, size.width),
+        y: axis(bounds.origin.y, bounds.size.height, rect.origin.y, rect.size.height, size.height),
+    };
+    () = msg![env; this setContentOffset:offset];
 }
 
 - (CGSize)contentSize {

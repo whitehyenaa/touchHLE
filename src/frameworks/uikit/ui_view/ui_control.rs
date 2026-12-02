@@ -305,6 +305,20 @@ forControlEvents:(UIControlEvents)events {
     env.objc.borrow_mut::<UIControlHostObject>(this).action_targets.push((target, action, events));
 }
 
+- (())removeTarget:(id)target
+            action:(SEL)action
+  forControlEvents:(UIControlEvents)_events {
+    // ponytail: removes matching (target, action) pairs for all events.
+    let null_action = action.is_null();
+    env.objc.borrow_mut::<UIControlHostObject>(this).action_targets.retain(|&(t, a, _)| {
+        !((target == nil || t == target) && (null_action || a == action))
+    });
+}
+
+// ponytail: alignment is stored nowhere; buttons always centre content.
+- (())setContentHorizontalAlignment:(i32)_alignment {}
+- (i32)contentHorizontalAlignment { 0 }
+
 - (())sendAction:(SEL)action
               to:(id)target
         forEvent:(id)event { // UIEvent*

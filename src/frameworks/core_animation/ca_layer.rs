@@ -17,7 +17,7 @@ use crate::frameworks::core_graphics::cg_bitmap_context::{
 use crate::frameworks::core_graphics::cg_color::{CGColorHostObject, CGColorRef};
 use crate::frameworks::core_graphics::cg_color_space::CGColorSpaceCreateDeviceRGB;
 use crate::frameworks::core_graphics::cg_context::{
-    CGContextClearRect, CGContextRef, CGContextRelease, CGContextTranslateCTM,
+    CGContextClearRect, CGContextRef, CGContextRelease, CGContextScaleCTM, CGContextTranslateCTM,
 };
 use crate::frameworks::core_graphics::cg_image::{
     kCGImageAlphaPremultipliedLast, kCGImageByteOrder32Big,
@@ -49,6 +49,8 @@ pub(super) struct CALayerHostObject {
     pub(super) opacity: f32,
     pub(super) background_color: Option<CGColorHostObject>,
     pub(super) corner_radius: CGFloat,
+    /// Clip sublayers to bounds (composition.rs uses a scissor rectangle).
+    pub(super) masks_to_bounds: bool,
     pub(super) needs_display: bool,
     pub(super) needs_display_on_bounds_change: bool,
     /// `CGImageRef*`
@@ -57,6 +59,9 @@ pub(super) struct CALayerHostObject {
     pub(super) drawable_properties: id,
     /// For CAEAGLLayer only (internal state for compositor)
     pub(super) presented_pixels: Option<(Vec<u8>, u32, u32)>,
+    /// Where presented_pixels go in layer co-ordinates, if not the bounds
+    /// (CAShapeLayer paths may extend outside them).
+    pub(super) presented_rect: Option<CGRect>,
     /// Internal, only exposed when calling `drawLayer:inContext:`
     pub(super) cg_context: Option<CGContextRef>,
     /// Internal state for compositor
@@ -104,6 +109,14 @@ pub const CONSTANTS: ConstantExports = &[
     ),
 ];
 
+/// Show raw RGBA pixels (bottom-to-top rows) as the layer's content, e.g. a
+/// video frame. Uses the same path as CAEAGLLayer's slow presentation.
+pub fn set_presented_pixels(env: &mut Environment, layer: id, pixels: Vec<u8>, w: u32, h: u32) {
+    let host = env.objc.borrow_mut::<CALayerHostObject>(layer);
+    host.presented_pixels = Some((pixels, w, h));
+    host.gles_texture_is_up_to_date = false;
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -127,11 +140,13 @@ pub const CLASSES: ClassExports = objc_classes! {
         opacity: 1.0,
         background_color: None, // transparency
         corner_radius: 0.0,
+        masks_to_bounds: false,
         needs_display: false,
         needs_display_on_bounds_change: false,
         contents: nil,
         drawable_properties: nil,
         presented_pixels: None,
+        presented_rect: None,
         cg_context: None,
         gles_texture: None,
         gles_texture_is_up_to_date: false,
@@ -175,7 +190,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         release(env, sublayer);
     }
 
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 - (id)delegate {
@@ -448,9 +463,12 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     *gles_texture_is_up_to_date = false;
 
+    // Rasterize at the window scale (--scale-hack) so text and vector
+    // drawing stay sharp instead of being magnified by the compositor.
+    let px_scale = env.options.scale_hack.get() as CGFloat;
     // TODO: more correctly handle non-integer sizes?
-    let int_width = size.width.round() as GuestUSize;
-    let int_height = size.height.round() as GuestUSize;
+    let int_width = (size.width * px_scale).round() as GuestUSize;
+    let int_height = (size.height * px_scale).round() as GuestUSize;
 
     let need_new_context = cg_context.is_none_or(|existing|
             CGBitmapContextGetWidth(env, existing) != int_width ||
@@ -481,11 +499,13 @@ pub const CLASSES: ClassExports = objc_classes! {
         cg_context.unwrap()
     };
 
+    CGContextScaleCTM(env, cg_context, px_scale, px_scale);
     CGContextTranslateCTM(env, cg_context, -origin.x, -origin.y);
     // TODO: move clearing to UIKit (clearsContextBeforeDrawing)?
     CGContextClearRect(env, cg_context, CGRect { origin, size });
     () = msg![env; delegate drawLayer:this inContext:cg_context];
     CGContextTranslateCTM(env, cg_context, origin.x, origin.y);
+    CGContextScaleCTM(env, cg_context, 1.0 / px_scale, 1.0 / px_scale);
 }
 
 // CGImageRef*
@@ -596,9 +616,46 @@ pub const CLASSES: ClassExports = objc_classes! {
     };
 }
 
+// ponytail: removed animations don't get animationDidStop:finished:NO.
+- (())removeAllAnimations {
+    let host = env.objc.borrow_mut::<CALayerHostObject>(this);
+    let mut anims: Vec<id> = host.animations.drain().map(|(_, a)| a).collect();
+    anims.extend(host.anonymous_animations.drain());
+    for anim in anims {
+        release(env, anim);
+    }
+}
+- (id)animationForKey:(id)key { // NSString*
+    let key_string = to_rust_string(env, key).to_string();
+    env.objc.borrow::<CALayerHostObject>(this).animations.get(&key_string).copied().unwrap_or(nil)
+}
+
+// ponytail: iOS 5/6 styling properties accepted and ignored (not
+// composited). Store them on CALayerHostObject and draw in composition.rs
+// when a game visibly needs borders or shadows.
+- (())setBorderColor:(CGColorRef)_color {}
+- (())setBorderWidth:(CGFloat)_width {}
+- (())setMasksToBounds:(bool)masks {
+    env.objc.borrow_mut::<CALayerHostObject>(this).masks_to_bounds = masks;
+}
+- (bool)masksToBounds {
+    env.objc.borrow::<CALayerHostObject>(this).masks_to_bounds
+}
+- (())setShadowColor:(CGColorRef)_color {}
+- (())setShadowOpacity:(f32)_opacity {}
+- (())setShadowOffset:(CGSize)_offset {}
+- (())setShadowRadius:(CGFloat)_radius {}
+- (())setShadowPath:(id)_path {}
+- (())setShouldRasterize:(bool)_rasterize {}
+- (())setRasterizationScale:(CGFloat)_scale {}
+- (())setZPosition:(CGFloat)_z {}
+
 // TODO: more
 
 @end
+
+// ponytail: shape layers accept their properties but draw nothing (no path
+// rasterizer); add one if a game's visuals depend on them.
 
 };
 

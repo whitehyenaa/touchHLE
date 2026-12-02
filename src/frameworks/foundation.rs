@@ -41,11 +41,16 @@ pub mod ns_log;
 pub mod ns_method_signature;
 pub mod ns_notification;
 pub mod ns_notification_center;
+pub mod ns_calendar;
+pub mod ns_json_serialization;
+pub mod ns_key_value_coding;
 pub mod ns_null;
 pub mod ns_objc_runtime;
 pub mod ns_object;
 pub mod ns_process_info;
 pub mod ns_property_list_serialization;
+pub mod ns_operation_queue;
+pub mod ns_predicate;
 pub mod ns_run_loop;
 pub mod ns_scanner;
 pub mod ns_set;
@@ -67,6 +72,8 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         _nib_archive_decoder::CLASSES,
         ns_array::CLASSES,
         ns_autorelease_pool::CLASSES,
+        ns_operation_queue::CLASSES,
+        ns_predicate::CLASSES,
         ns_bundle::CLASSES,
         ns_character_set::CLASSES,
         ns_coder::CLASSES,
@@ -87,6 +94,8 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ns_lock::CLASSES,
         ns_notification::CLASSES,
         ns_notification_center::CLASSES,
+        ns_calendar::CLASSES,
+        ns_json_serialization::CLASSES,
         ns_null::CLASSES,
         ns_method_signature::CLASSES,
         ns_object::CLASSES,

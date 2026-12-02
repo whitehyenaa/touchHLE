@@ -249,7 +249,9 @@ impl State {
                     );
                     presentation.position = from_value + by_value * interpolation_amount;
                 }
-                _ => panic!("Attempted to animate on key {}", key_path),
+                // Unsupported properties (e.g. CAShapeLayer "path") just don't
+                // animate visually; the animation still runs and finishes.
+                _ => log_dbg!("Ignoring animation on key {}", key_path),
             }
         }
 

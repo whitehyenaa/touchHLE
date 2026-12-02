@@ -55,7 +55,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     for (arg_type, _) in &host_obj.arg_types {
         env.mem.free((*arg_type).cast_mut().cast());
     }
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end

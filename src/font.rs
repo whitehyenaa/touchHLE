@@ -148,11 +148,23 @@ impl Font {
     pub fn serif_italic() -> Font {
         Self::from_resource_file("LiberationSerif-Italic.ttf")
     }
+    /// Noto Sans JP lacks many Simplified Chinese glyphs, so prefer the
+    /// host's Microsoft YaHei when present (loaded in place, not bundled).
+    fn from_system_ttc(path: &str) -> Option<Font> {
+        let bytes = std::fs::read(path).ok()?;
+        let font = rusttype::Font::try_from_vec_and_index(bytes, 0)?;
+        Some(Font {
+            font,
+            scale_factor: 1.125,
+        })
+    }
     pub fn sans_regular_ja() -> Font {
-        Self::from_resource_file("NotoSansJP-Regular.otf")
+        Self::from_system_ttc("C:\\Windows\\Fonts\\msyh.ttc")
+            .unwrap_or_else(|| Self::from_resource_file("NotoSansJP-Regular.otf"))
     }
     pub fn sans_bold_ja() -> Font {
-        Self::from_resource_file("NotoSansJP-Bold.otf")
+        Self::from_system_ttc("C:\\Windows\\Fonts\\msyhbd.ttc")
+            .unwrap_or_else(|| Self::from_resource_file("NotoSansJP-Bold.otf"))
     }
 
     pub fn units_per_em(&self) -> u16 {

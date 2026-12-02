@@ -449,6 +449,14 @@ impl CGBitmapContextDrawer<'_> {
     }
     /// Get the current fill color. The returned color is linear RGB, not sRGB.
     /// It has premultiplied alpha if the context does.
+    /// Uniform scale of the current transform (device pixels per point), so
+    /// text can be rasterized at device resolution rather than magnified.
+    pub fn scale(&self) -> CGFloat {
+        let t = &self.transform;
+        let s = (t.a * t.d - t.b * t.c).abs().sqrt();
+        if s.is_finite() && s > 1.01 { s } else { 1.0 }
+    }
+
     pub fn rgb_fill_color(&self) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
         let multiply_by = match self.bitmap_info.alpha_info {
             kCGImageAlphaPremultipliedLast | kCGImageAlphaPremultipliedFirst => {

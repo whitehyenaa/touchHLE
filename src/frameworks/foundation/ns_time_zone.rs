@@ -39,6 +39,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, new)
 }
 
++ (id)timeZoneForSecondsFromGMT:(NSInteger)_secs {
+    // ponytail: every zone behaves as GMT.
+    msg![env; this timeZoneWithName:(ns_string::get_static_str(env, "GMT"))]
+}
++ (id)timeZoneWithAbbreviation:(id)abbr {
+    msg![env; this timeZoneWithName:abbr]
+}
+
 + (id)localTimeZone {
     // According to docs, `localTimeZone` is not cached in contrast to
     // `systemTimeZone`
@@ -66,7 +74,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let tz_name = env.objc.borrow_mut::<NSTimeZoneHostObject>(this).time_zone;
     release(env, tz_name);
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 - (id)initWithName:(id)tz_name { // NSString *
@@ -88,6 +96,18 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (NSInteger)secondsFromGMT {
     // TODO: respect timezone
     0
+}
+- (NSInteger)secondsFromGMTForDate:(id)_date {
+    0
+}
+- (bool)isDaylightSavingTime {
+    false
+}
+- (id)localizedName:(NSInteger)_style locale:(id)_locale {
+    msg![env; this name]
+}
+- (id)description {
+    msg![env; this name]
 }
 
 // NSCopying implementation

@@ -8,7 +8,8 @@
 //! Resources:
 //! - [View Controller Programming Guide for iOS (Legacy)](https://developer.apple.com/library/archive/documentation/WindowsViews/Conceptual/ViewControllerPGforiOSLegacy/BasicViewControllers/BasicViewControllers.html)
 
-use crate::frameworks::core_graphics::CGRect;
+use crate::frameworks::core_graphics::{CGFloat, CGRect};
+use crate::frameworks::foundation::ns_run_loop::add_perform_request;
 use crate::frameworks::foundation::ns_objc_runtime::NSStringFromClass;
 use crate::frameworks::foundation::ns_string::{from_rust_string, get_static_str, to_rust_string};
 use crate::frameworks::foundation::NSInteger;
@@ -23,6 +24,16 @@ use crate::objc::{
 use crate::Environment;
 
 pub mod ui_navigation_controller;
+
+const MODAL_FADE_SECONDS: f64 = 0.3;
+
+/// Animate `view`'s alpha to `to` with a UIView animation block.
+fn fade_view(env: &mut Environment, view: id, to: CGFloat) {
+    () = msg_class![env; UIView beginAnimations:nil context:(crate::mem::ConstVoidPtr::null())];
+    () = msg_class![env; UIView setAnimationDuration:MODAL_FADE_SECONDS];
+    () = msg![env; view setAlpha:to];
+    () = msg_class![env; UIView commitAnimations];
+}
 
 #[derive(Default)]
 struct UIViewControllerHostObject {
@@ -60,6 +71,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     retain(env, bundle);
 
     log_dbg!("[(UIViewController*){:?} initWithNibName:{:?} bundle:{:?}]", this, nib_name, bundle);
+    if std::env::var_os("TOUCHHLE_DUMP_VIEWS").is_some() {
+        let class = msg![env; this class];
+        log!("SCENE {}", env.objc.get_class_name(class));
+    }
 
     env.objc.borrow_mut::<UIViewControllerHostObject>(this).nib_name = nib_name;
     env.objc.borrow_mut::<UIViewControllerHostObject>(this).bundle = bundle;
@@ -86,7 +101,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, nib_name);
     release(env, bundle);
 
-    env.objc.dealloc_object(this, &mut env.mem);
+    crate::objc::dispose(env, this);
 }
 
 - (())loadView {
@@ -191,14 +206,109 @@ pub const CLASSES: ClassExports = objc_classes! {
     todo_objc_setter!(this, style);
 }
 
-- (())dismissModalViewControllerAnimated:(bool)animated {
-    log!("TODO: [(UIViewController*){:?} dismissModalViewControllerAnimated:{}]", this, animated); // TODO
+// View controller presentation (iOS 5+; the modal variants are iOS 2+).
+// ponytail: every UIModalTransitionStyle is drawn as a cross-fade; real
+// cover-vertical/flip need orientation-aware geometry (the app is landscape in
+// a rotated portrait window). The presented view fills the key window.
+- (())presentViewController:(id)vc
+                   animated:(bool)animated
+                 completion:(id)completion {
+    let state = &mut env.framework_state.uikit.ui_view.ui_window;
+    let window = state.key_window.or_else(|| state.windows.last().copied()).unwrap();
+    retain(env, vc);
+    if let Some(old) = env.framework_state.uikit.ui_view.ui_window.presented_view_controllers.insert(this, vc) {
+        release(env, old);
+    }
+    let view: id = msg![env; vc view];
+    let bounds: CGRect = msg![env; window bounds];
+    () = msg![env; view setFrame:bounds];
+    if animated {
+        () = msg![env; view setAlpha:(0.0 as CGFloat)];
+    }
+    () = msg![env; window addSubview:view];
+    if animated {
+        fade_view(env, view, 1.0);
+    }
+    if completion != nil {
+        let delay = if animated { Some(MODAL_FADE_SECONDS) } else { None };
+        crate::libc::dispatch::post_block(env, completion, delay);
+    }
 }
+- (())presentModalViewController:(id)vc
+                        animated:(bool)animated {
+    () = msg![env; this presentViewController:vc animated:animated completion:nil];
+}
+
+- (())dismissViewControllerAnimated:(bool)animated
+                         completion:(id)completion {
+    // Called on the presenter, or on the presented controller itself.
+    let map = &env.framework_state.uikit.ui_view.ui_window.presented_view_controllers;
+    let presenter = if map.contains_key(&this) {
+        Some(this)
+    } else {
+        map.iter().find(|&(_, &v)| v == this).map(|(&k, _)| k)
+    };
+    if let Some(presenter) = presenter {
+        let vc = env.framework_state.uikit.ui_view.ui_window.presented_view_controllers.remove(&presenter).unwrap();
+        let view: id = msg![env; vc view];
+        () = msg![env; vc viewWillDisappear:animated];
+        if animated {
+            // Fade out, then remove; the perform request keeps vc alive.
+            fade_view(env, view, 0.0);
+            let run_loop: id = msg_class![env; NSRunLoop mainRunLoop];
+            let sel = env.objc.lookup_selector("_touchHLE_finishDismissal:").unwrap();
+            add_perform_request(env, run_loop, vc, sel, completion, Some(MODAL_FADE_SECONDS), false);
+            release(env, vc);
+            return;
+        }
+        () = msg![env; view removeFromSuperview];
+        () = msg![env; vc viewDidDisappear:false];
+        release(env, vc);
+    }
+    if completion != nil {
+        crate::libc::dispatch::post_block(env, completion, None);
+    }
+}
+// Second half of an animated dismissal (after the fade-out).
+- (())_touchHLE_finishDismissal:(id)completion {
+    let view: id = msg![env; this view];
+    () = msg![env; view removeFromSuperview];
+    () = msg![env; view setAlpha:(1.0 as CGFloat)];
+    () = msg![env; this viewDidDisappear:true];
+    if completion != nil {
+        crate::libc::dispatch::post_block(env, completion, None);
+    }
+}
+- (())dismissModalViewControllerAnimated:(bool)animated {
+    () = msg![env; this dismissViewControllerAnimated:animated completion:nil];
+}
+
+- (id)presentedViewController {
+    env.framework_state.uikit.ui_view.ui_window.presented_view_controllers.get(&this).copied().unwrap_or(nil)
+}
+- (id)modalViewController {
+    msg![env; this presentedViewController]
+}
+- (id)presentingViewController {
+    env.framework_state.uikit.ui_view.ui_window.presented_view_controllers
+        .iter().find(|&(_, &v)| v == this).map(|(&k, _)| k).unwrap_or(nil)
+}
+- (())setModalPresentationStyle:(NSInteger)_style {}
 - (())dismissMoviePlayerViewControllerAnimated {
     log!("TODO: [(UIViewController*){:?} dismissMoviePlayerViewControllerAnimated]", this); // TODO
 }
 
 - (bool)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)interface_orientation {
+    // iOS 6 apps declare orientations via supportedInterfaceOrientations
+    // (a UIInterfaceOrientationMask, bit n = orientation n) instead.
+    let sel = env.objc.lookup_selector("supportedInterfaceOrientations");
+    if let Some(sel) = sel {
+        let responds: bool = msg![env; this respondsToSelector:sel];
+        if responds {
+            let mask: u32 = msg![env; this supportedInterfaceOrientations];
+            return mask & (1 << interface_orientation) != 0;
+        }
+    }
     interface_orientation == UIInterfaceOrientationPortrait
 }
 

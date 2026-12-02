@@ -41,13 +41,19 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (id)dataFromPropertyList:(id)plist
                     format:(NSPropertyListFormat)format
                 errorDescription:(MutPtr<id>)error_string { // NSString **
-    assert_eq!(format, NSPropertyListBinaryFormat_v1_0); // TODO
-    assert!(error_string.is_null()); // TODO
+    if !error_string.is_null() {
+        env.mem.write(error_string, nil);
+    }
 
     let value = serialize_plist(env, plist);
     log_dbg!("dataFromPropertyList value {:?}", value);
     let mut buf = Vec::new();
-    value.to_writer_binary(&mut buf).unwrap();
+    if format == NSPropertyListBinaryFormat_v1_0 {
+        value.to_writer_binary(&mut buf).unwrap();
+    } else {
+        // XML (and the deprecated OpenStep format, which we write as XML).
+        value.to_writer_xml(&mut buf).unwrap();
+    }
     let len: u32 = buf.len().try_into().unwrap();
     log_dbg!("dataFromPropertyList buf len {}", len);
     let ptr = env.mem.alloc(len);
@@ -86,6 +92,27 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 
     nil
+}
+
+// iOS 4+ equivalents, with NSError ** (never filled: errors return nil).
++ (id)dataWithPropertyList:(id)plist
+                    format:(NSPropertyListFormat)format
+                   options:(NSUInteger)_opts
+                     error:(MutPtr<id>)error {
+    if !error.is_null() {
+        env.mem.write(error, nil);
+    }
+    msg![env; this dataFromPropertyList:plist format:format errorDescription:(MutPtr::<id>::null())]
+}
+
++ (id)propertyListWithData:(id)data
+                   options:(NSPropertyListMutabilityOptions)opt
+                    format:(MutPtr<NSPropertyListFormat>)format
+                     error:(MutPtr<id>)error {
+    if !error.is_null() {
+        env.mem.write(error, nil);
+    }
+    msg![env; this propertyListFromData:data mutabilityOption:opt format:format errorDescription:(MutPtr::<id>::null())]
 }
 
 @end

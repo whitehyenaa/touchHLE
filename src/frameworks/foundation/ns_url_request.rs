@@ -154,7 +154,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, http_method);
     release(env, http_body);
     release(env, http_header_fields);
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end

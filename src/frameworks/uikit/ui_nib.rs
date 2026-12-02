@@ -84,7 +84,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     } = env.objc.borrow(this);
     release(env, nib_name);
     release(env, bundle);
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 - (id)instantiateWithOwner:(id)owner
@@ -233,7 +233,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, label);
     release(env, source);
 
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end
@@ -293,7 +293,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())dealloc {
-    env.objc.dealloc_object(this, &mut env.mem)
+    crate::objc::dispose(env, this)
 }
 
 @end
@@ -338,7 +338,17 @@ pub const CLASSES: ClassExports = objc_classes! {
 fn load_nib_file(env: &mut Environment, ui_nib: id, path: GuestPathBuf) -> Result<id, ()> {
     let path = ns_string::from_rust_string(env, path.as_str().to_string());
     assert!(msg![env; path isAbsolutePath]);
-    let ns_data: id = msg_class![env; NSData dataWithContentsOfFile:path];
+    let mut ns_data: id = msg_class![env; NSData dataWithContentsOfFile:path];
+    // Newer Xcode compiles some nibs as directories; runtime.nib is the
+    // pre-iOS 8 variant (objects.nib on older toolchains).
+    for inner in ["runtime.nib", "objects.nib"] {
+        if ns_data != nil {
+            break;
+        }
+        let inner = ns_string::get_static_str(env, inner);
+        let inner_path: id = msg![env; path stringByAppendingPathComponent:inner];
+        ns_data = msg_class![env; NSData dataWithContentsOfFile:inner_path];
+    }
     if ns_data == nil {
         // Apparently it's permitted to specify the nib file key in the
         // Info.plist, yet not have it point to a valid nib file?!
